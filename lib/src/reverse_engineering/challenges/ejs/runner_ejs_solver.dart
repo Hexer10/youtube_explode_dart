@@ -14,7 +14,7 @@ class RunnerEJSSolver extends BaseEJSSolver {
   );
   static const String _missingJscSentinel = '__YT_EJS_MISSING_JSC__';
   static final RegExp _locationAssignExp = RegExp(
-    r'\b(?:globalThis|window)\.location\s*=(?!=)',
+    r'\b(?:globalThis\.)?(?:globalThis|window)\.location\s*=(?!=)',
   );
 
   static String _sanitizeForBrowser(String modules) =>

@@ -41,6 +41,7 @@ class _RemintContext {
   final String? signatureTimestamp;
   final String clientVersion;
   final String? apiKey;
+  final String interpreterUrl;
   final String? interpreterHash;
 
   const _RemintContext({
@@ -51,6 +52,7 @@ class _RemintContext {
     required this.signatureTimestamp,
     required this.clientVersion,
     required this.apiKey,
+    required this.interpreterUrl,
     required this.interpreterHash,
   });
 }
@@ -218,6 +220,8 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
       eacrToken: remint.eacrToken,
       clientVersion: remint.clientVersion,
       apiKey: remint.apiKey,
+      fallbackInterpreterUrl: remint.interpreterUrl,
+      fallbackInterpreterHash: remint.interpreterHash,
     );
   }
 
@@ -283,13 +287,29 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
     required String? eacrToken,
     required String clientVersion,
     required String? apiKey,
+    String? fallbackInterpreterUrl,
+    String? fallbackInterpreterHash,
   }) async {
-    final interpreterUrl = parseAttestationInterpreterUrl(rawChallenge);
-    final interpreterHash = parseAttestationInterpreterHash(rawChallenge);
+    String interpreterUrl;
+    try {
+      interpreterUrl = parseAttestationInterpreterUrl(rawChallenge);
+    } on PoTokenException {
+      if (fallbackInterpreterUrl != null && fallbackInterpreterUrl.isNotEmpty) {
+        interpreterUrl = requireTrustedAttestationInterpreterUrl(
+          fallbackInterpreterUrl,
+        );
+      } else {
+        rethrow;
+      }
+    }
+    final interpreterHash =
+        parseAttestationInterpreterHash(rawChallenge) ??
+        fallbackInterpreterHash;
     final interpreterJs = await _fetchInterpreterJs(interpreterUrl);
     final challengeDataJson = parseAttestationChallengeData(
       rawChallenge,
       interpreterJs,
+      fallbackInterpreterUrl: interpreterUrl,
     );
 
     await _runner.resetContext(originUrl: _youtubeOriginUri);
@@ -355,6 +375,7 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
             signatureTimestamp: signatureTimestamp,
             clientVersion: clientVersion,
             apiKey: apiKey,
+            interpreterUrl: interpreterUrl,
             interpreterHash: interpreterHash,
           )
         : null;

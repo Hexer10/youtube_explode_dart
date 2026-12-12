@@ -169,8 +169,9 @@ String requireTrustedAttestationInterpreterUrl(String value) {
 /// Builds the JSON challenge payload passed to JS `runBotGuard(challengeData)`.
 String parseAttestationChallengeData(
   String rawAttestation,
-  String interpreterJavascript,
-) {
+  String interpreterJavascript, {
+  String? fallbackInterpreterUrl,
+}) {
   _requireSize(rawAttestation, _attestationLimit, 'attestation response');
   _requireSize(interpreterJavascript, _interpreterLimit, 'interpreter');
   try {
@@ -184,7 +185,19 @@ String parseAttestationChallengeData(
       throw PoTokenException('Attestation response has no BotGuard challenge');
     }
     _requireFieldCount(challenge);
-    final interpreterUrl = _attestationInterpreterUrl(challenge);
+    final String interpreterUrl;
+    if (challenge['interpreterUrl'] != null) {
+      interpreterUrl = _attestationInterpreterUrl(challenge);
+    } else if (fallbackInterpreterUrl != null &&
+        fallbackInterpreterUrl.isNotEmpty) {
+      interpreterUrl = requireTrustedAttestationInterpreterUrl(
+        fallbackInterpreterUrl,
+      );
+    } else {
+      throw PoTokenException(
+        'Attestation response has no BotGuard interpreter URL',
+      );
+    }
     final interpreterHash = challenge['interpreterHash'];
     final program = challenge['program'];
     final globalName = challenge['globalName'];

@@ -210,9 +210,6 @@ window.ytAtN(cb, {'R': ${jsonEncode(jsonEncode(challengeObj))}});
       };
       const remintedChallengeObj = {
         'bgChallenge': {
-          'interpreterUrl': {
-            'privateDoNotAccessOrElseTrustedResourceUrlWrappedValue': 'https://www.google.com/js/th/AbCdEfGhIjKlMnOpQrStUvWxYz123456.js',
-          },
           'interpreterHash': 'hash-rotated',
           'program': 'prog-def',
           'globalName': 'trayride',
@@ -460,6 +457,7 @@ window.ytAtN(cb, {'R': ${jsonEncode(jsonEncode(challengeObj))}, 'T': 'eacr-tok-2
         modulesLoader: () async =>
             'if (globalThis.location === undefined) { globalThis.location = new URL("https://www.youtube.com/watch?v=yt-dlp-wins"); } '
             'window.location = "https://www.youtube.com/"; '
+            'globalThis.window.location = globalThis.location; '
             'const jsc = (x) => x;',
       );
       addTearDown(solver.dispose);
@@ -472,11 +470,25 @@ window.ytAtN(cb, {'R': ${jsonEncode(jsonEncode(challengeObj))}, 'T': 'eacr-tok-2
       );
       expect(loaded, contains('globalThis.location === undefined'));
       expect(loaded, contains('globalThis.__ytEjsLocation = new URL('));
+      expect(loaded, isNot(contains('globalThis.globalThis.')));
       expect(
         loaded,
         isNot(matches(RegExp(r'\bglobalThis\.location\s*=(?!=)'))),
       );
       expect(loaded, isNot(contains('window.location =')));
+    });
+
+    test('EJSBuilder.buildScript shims require and unwraps esbuild lib.lib and jsc.default', () {
+      final script = EJSBuilder.buildScript(
+        'var lib = { __esModule: true, lib: { meriyah: {}, astring: {} } };',
+        'var jsc = { __esModule: true, default: function(x) { return x; } };',
+      );
+      expect(
+        script,
+        contains('var __ytEjsLib = (lib && lib.lib) ? lib.lib : lib;'),
+      );
+      expect(script, contains('var require = (function(prev)'));
+      expect(script, contains('jsc = jsc.default;'));
     });
 
     test(
