@@ -33,6 +33,28 @@ class _CachedMinterState {
   bool get isValid => DateTime.now().isBefore(expiresAt);
 }
 
+class _RemintContext {
+  final String sessionKey;
+  final String eventId;
+  final String eacrToken;
+  final String? visitorData;
+  final String? signatureTimestamp;
+  final String clientVersion;
+  final String? apiKey;
+  final String? interpreterHash;
+
+  const _RemintContext({
+    required this.sessionKey,
+    required this.eventId,
+    required this.eacrToken,
+    required this.visitorData,
+    required this.signatureTimestamp,
+    required this.clientVersion,
+    required this.apiKey,
+    required this.interpreterHash,
+  });
+}
+
 /// Pure-Dart BotGuard PO token orchestrator backed by a [BaseWebJsRunner].
 ///
 /// All HTTP calls (`/watch`, `/youtubei/v1/att/get`, `interpreterUrl`,
@@ -50,8 +72,7 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
   static const String _waaApiKey = 'AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw';
   static const String _requestKey = 'O43z0dpjhgX20SCx4KAo';
   static const String _defaultBrowserUa =
-      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36';
+      YoutubeApiClient.defaultBrowserUserAgent;
   static final Uri _youtubeOriginUri = Uri.parse(
     'https://www.youtube.com/robots.txt',
   );
@@ -66,6 +87,7 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
 
   final Map<String, String> _interpreterCache = {};
   _CachedMinterState? _cachedMinter;
+  _RemintContext? _remintContext;
   Future<void> _serial = Future<void>.value();
 
   BotGuardPoTokenProvider({
@@ -106,8 +128,7 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
 
     return _serialized(() async {
       final sessionKey = _sessionKeyProvider?.call() ?? '';
-      final requestedVd =
-          (visitorData != null && visitorData.isNotEmpty)
+      final requestedVd = (visitorData != null && visitorData.isNotEmpty)
           ? visitorData
           : _visitorDataProvider?.call();
 
@@ -140,6 +161,28 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
         }
       }
 
+      final remint = _remintContext;
+      final canRemint =
+          remint != null &&
+          remint.sessionKey == sessionKey &&
+          (requestedVd == null ||
+              requestedVd.isEmpty ||
+              remint.visitorData == requestedVd);
+      if (canRemint) {
+        try {
+          return await _remintViaAttGet(
+            remint: remint,
+            videoId: videoId,
+            requestedVisitorData: requestedVd,
+          );
+        } catch (e) {
+          _logger.warning(
+            'BotGuard remint via /att/get failed ($e); falling back to watch page',
+          );
+          _remintContext = null;
+        }
+      }
+
       return _bootstrapAndMint(
         videoId: videoId,
         sessionKey: sessionKey,
@@ -147,6 +190,35 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
         watchPage: watchPage,
       );
     });
+  }
+
+  Future<PoTokenResult> _remintViaAttGet({
+    required _RemintContext remint,
+    required VideoId videoId,
+    String? requestedVisitorData,
+  }) async {
+    final resolvedVd =
+        (requestedVisitorData != null && requestedVisitorData.isNotEmpty)
+        ? requestedVisitorData
+        : remint.visitorData;
+    final rawChallenge = await _fetchChallengeViaAttGet(
+      eacrToken: remint.eacrToken,
+      visitorData: resolvedVd,
+      clientVersion: remint.clientVersion,
+      apiKey: remint.apiKey,
+      interpreterHash: remint.interpreterHash,
+    );
+    return _executeChallengeAndMint(
+      rawChallenge: rawChallenge,
+      eventId: remint.eventId,
+      videoId: videoId,
+      sessionKey: remint.sessionKey,
+      resolvedVisitorData: resolvedVd,
+      signatureTimestamp: remint.signatureTimestamp,
+      eacrToken: remint.eacrToken,
+      clientVersion: remint.clientVersion,
+      apiKey: remint.apiKey,
+    );
   }
 
   Future<PoTokenResult> _bootstrapAndMint({
@@ -169,19 +241,51 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
       );
     }
 
+    final resolvedVd =
+        (requestedVisitorData != null && requestedVisitorData.isNotEmpty)
+        ? requestedVisitorData
+        : ctx.visitorData;
+    final clientVersion = ctx.clientVersion ?? '2.20260708.00.00';
+
     var rawChallenge = ctx.challenge;
     if (rawChallenge == null && ctx.eacrToken != null) {
       rawChallenge = await _fetchChallengeViaAttGet(
         eacrToken: ctx.eacrToken!,
-        visitorData: requestedVisitorData ?? ctx.visitorData,
-        clientVersion: ctx.clientVersion ?? '2.20260708.00.00',
+        visitorData: resolvedVd,
+        clientVersion: clientVersion,
+        apiKey: ctx.apiKey,
       );
     }
     if (rawChallenge == null) {
       throw PoTokenException('Could not obtain BotGuard challenge');
     }
 
+    return _executeChallengeAndMint(
+      rawChallenge: rawChallenge,
+      eventId: ctx.eventId,
+      videoId: videoId,
+      sessionKey: sessionKey,
+      resolvedVisitorData: resolvedVd,
+      signatureTimestamp: ctx.signatureTimestamp,
+      eacrToken: ctx.eacrToken,
+      clientVersion: clientVersion,
+      apiKey: ctx.apiKey,
+    );
+  }
+
+  Future<PoTokenResult> _executeChallengeAndMint({
+    required String rawChallenge,
+    required String eventId,
+    required VideoId videoId,
+    required String sessionKey,
+    required String? resolvedVisitorData,
+    required String? signatureTimestamp,
+    required String? eacrToken,
+    required String clientVersion,
+    required String? apiKey,
+  }) async {
     final interpreterUrl = parseAttestationInterpreterUrl(rawChallenge);
+    final interpreterHash = parseAttestationInterpreterHash(rawChallenge);
     final interpreterJs = await _fetchInterpreterJs(interpreterUrl);
     final challengeDataJson = parseAttestationChallengeData(
       rawChallenge,
@@ -190,7 +294,7 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
 
     await _runner.resetContext(originUrl: _youtubeOriginUri);
     await _runner.evaluateAsync(kBotGuardRuntimeScript);
-    final eventIdJson = json.encode(ctx.eventId);
+    final eventIdJson = json.encode(eventId);
     final setupRes = await _runner.evaluateAsync(
       'window.yt = globalThis.yt = { config_: { EVENT_ID: $eventIdJson } }; '
       'globalThis.__ytBgRun($challengeDataJson);',
@@ -220,13 +324,9 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
       'globalThis.__ytBgCreateMinter($tokenListJson);',
     );
 
-    final resolvedVd = (requestedVisitorData != null &&
-            requestedVisitorData.isNotEmpty)
-        ? requestedVisitorData
-        : ctx.visitorData;
     String? sessionToken;
-    if (resolvedVd != null && resolvedVd.isNotEmpty) {
-      sessionToken = await _mintToken(resolvedVd);
+    if (resolvedVisitorData != null && resolvedVisitorData.isNotEmpty) {
+      sessionToken = await _mintToken(resolvedVisitorData);
     }
     final contentToken = await _mintToken(videoId.value);
 
@@ -240,19 +340,31 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
 
     _cachedMinter = _CachedMinterState(
       sessionKey: sessionKey,
-      visitorData: resolvedVd,
+      visitorData: resolvedVisitorData,
       sessionPoToken: sessionToken,
-      signatureTimestamp: ctx.signatureTimestamp,
+      signatureTimestamp: signatureTimestamp,
       expiresAt: expiresAt,
       contextGeneration: _runner.contextGeneration,
     );
+    _remintContext = (eacrToken != null && eacrToken.isNotEmpty)
+        ? _RemintContext(
+            sessionKey: sessionKey,
+            eventId: eventId,
+            eacrToken: eacrToken,
+            visitorData: resolvedVisitorData,
+            signatureTimestamp: signatureTimestamp,
+            clientVersion: clientVersion,
+            apiKey: apiKey,
+            interpreterHash: interpreterHash,
+          )
+        : null;
 
     _logger.fine('BotGuard session minter initialized (ttl=${ttlSeconds}s)');
     return PoTokenResult(
       sessionPoToken: sessionToken,
       streamingDataPoToken: contentToken,
-      visitorData: resolvedVd,
-      signatureTimestamp: ctx.signatureTimestamp,
+      visitorData: resolvedVisitorData,
+      signatureTimestamp: signatureTimestamp,
       expiresAt: expiresAt,
     );
   }
@@ -292,9 +404,16 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
     required String eacrToken,
     required String? visitorData,
     required String clientVersion,
+    String? apiKey,
+    String? interpreterHash,
   }) async {
+    final uri = Uri.parse(
+      (apiKey != null && apiKey.isNotEmpty)
+          ? '$_attGetUrl&key=${Uri.encodeQueryComponent(apiKey)}'
+          : _attGetUrl,
+    );
     final resp = await _httpClient.post(
-      Uri.parse(_attGetUrl),
+      uri,
       headers: {
         'Content-Type': 'application/json',
         'User-Agent': _userAgent,
@@ -308,6 +427,8 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
       body: json.encode({
         'engagementType': 'ENGAGEMENT_TYPE_UNBOUND',
         'eacrToken': eacrToken,
+        if (interpreterHash != null && interpreterHash.isNotEmpty)
+          'interpreterHash': interpreterHash,
         'context': {
           'client': {
             'clientName': 'WEB',
@@ -338,6 +459,7 @@ class BotGuardPoTokenProvider extends BasePoTokenProvider {
   @override
   void invalidateSession() {
     _cachedMinter = null;
+    _remintContext = null;
   }
 
   @override

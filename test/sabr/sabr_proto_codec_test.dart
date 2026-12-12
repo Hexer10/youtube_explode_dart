@@ -10,12 +10,16 @@ void main() {
     test('encodes VideoPlaybackAbrRequest with ClientAbrState, discard range and StreamerContext', () {
       final bootstrap = SabrBootstrap(
         videoId: 'abcdefghijk',
-        serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback?expire=9999999999',
+        serverAbrStreamingUrl:
+            'https://rr1.googlevideo.com/videoplayback?expire=9999999999',
         videoPlaybackUstreamerConfig: Uint8List.fromList([10, 20, 30]),
         clientNameId: 67,
         clientVersion: '1.20260707.12.00',
         audioFormat: const SabrFormatId(251, lastModified: 1700000000000000),
-        discardVideoFormat: const SabrFormatId(160, lastModified: 1700000000000000),
+        discardVideoFormat: const SabrFormatId(
+          160,
+          lastModified: 1700000000000000,
+        ),
         discardVideoHeight: 144,
         durationMs: 180000,
         contentLengthBytes: 2500000,
@@ -70,7 +74,8 @@ void main() {
         ..int32(9, 1)
         ..int64(11, 0)
         ..int64(12, 5000)
-        ..int64(14, 4096);
+        ..int64(14, 4096)
+        ..int64(17, 1024);
       final decodedHeader = SabrProtoCodec.decodeMediaHeader(mh.toBytes());
       expect(decodedHeader.headerId, 3);
       expect(decodedHeader.formatId.itag, 251);
@@ -78,6 +83,7 @@ void main() {
       expect(decodedHeader.sequenceNumber, 1);
       expect(decodedHeader.durationMs, 5000);
       expect(decodedHeader.contentLength, 4096);
+      expect(decodedHeader.dataOffset, 1024);
 
       final nrp = ProtoWriter()
         ..int64(1, 15000)
@@ -96,7 +102,8 @@ void main() {
       expect(status.status, 3);
       expect(status.maxRetries, 1);
 
-      final redir = ProtoWriter()..string(1, 'https://rr2.googlevideo.com/videoplayback');
+      final redir = ProtoWriter()
+        ..string(1, 'https://rr2.googlevideo.com/videoplayback');
       expect(
         SabrProtoCodec.decodeRedirect(redir.toBytes()),
         'https://rr2.googlevideo.com/videoplayback',

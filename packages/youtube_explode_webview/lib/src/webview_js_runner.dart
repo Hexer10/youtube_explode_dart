@@ -16,11 +16,14 @@ abstract class WebViewJsAdapter {
 
 class _FlutterWebViewAdapter implements WebViewJsAdapter {
   final WebViewController _controller;
+  final String _userAgent;
   Uri _allowedOrigin;
+  bool _userAgentApplied = false;
   Completer<void>? _pageFinished;
 
   _FlutterWebViewAdapter({
     required this._allowedOrigin,
+    required this._userAgent,
     required void Function(String message) onChannelMessage,
   }) : _controller = WebViewController() {
     _controller
@@ -65,6 +68,10 @@ class _FlutterWebViewAdapter implements WebViewJsAdapter {
   @override
   Future<void> loadHtml(String html, {required Uri baseUrl}) async {
     _allowedOrigin = baseUrl;
+    if (!_userAgentApplied) {
+      await _controller.setUserAgent(_userAgent);
+      _userAgentApplied = true;
+    }
     final completer = Completer<void>();
     completer.future.catchError((_) {}).ignore();
     _pageFinished = completer;
@@ -96,6 +103,15 @@ class _FlutterWebViewAdapter implements WebViewJsAdapter {
 class WebViewJsRunner extends BaseWebJsRunner {
   static const String channelName = 'YtExplodeJsRunner';
 
+  /// Default desktop browser User-Agent applied to the hidden WebView so
+  /// `navigator.userAgent` matches HTTP attestation and streaming requests.
+  static const String defaultBrowserUserAgent =
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36';
+
+  /// Effective User-Agent configured on the underlying WebView.
+  final String userAgent;
+
   final Duration _timeout;
   final WebViewJsAdapter Function(
     Uri originUrl,
@@ -113,9 +129,12 @@ class WebViewJsRunner extends BaseWebJsRunner {
 
   /// Creates a lazy offscreen [WebViewJsRunner].
   WebViewJsRunner({
+    String? userAgent,
     this._timeout = const Duration(seconds: 25),
     @visibleForTesting this._adapterFactory,
-  });
+  }) : userAgent = (userAgent != null && userAgent.isNotEmpty)
+           ? userAgent
+           : defaultBrowserUserAgent;
 
   @override
   int get contextGeneration => _contextGeneration;
@@ -127,6 +146,7 @@ class WebViewJsRunner extends BaseWebJsRunner {
         ? _adapterFactory(originUrl, handleChannelMessage)
         : _FlutterWebViewAdapter(
             allowedOrigin: originUrl,
+            userAgent: userAgent,
             onChannelMessage: handleChannelMessage,
           );
     _adapter = adapter;
@@ -305,11 +325,11 @@ class WebViewBotGuardBundle {
     String? Function()? sessionKeyProvider,
     Duration timeout = const Duration(seconds: 25),
   }) {
-    final runner = WebViewJsRunner(timeout: timeout);
+    final runner = WebViewJsRunner(userAgent: userAgent, timeout: timeout);
     final poTokenProvider = BotGuardPoTokenProvider(
       runner: runner,
       httpClient: httpClient,
-      userAgent: userAgent,
+      userAgent: runner.userAgent,
       visitorDataProvider: visitorDataProvider,
       sessionKeyProvider: sessionKeyProvider,
     );

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../videos/youtube_api_client.dart';
 import '../web_js_runner.dart';
 
 /// Headless Chromium JS runner over Chrome DevTools Protocol (`dart:io` only).
@@ -71,11 +72,15 @@ class ChromiumCdpJsRunner extends BaseWebJsRunner {
   /// launches a headless CDP session, or returns `null` if none is available.
   static Future<ChromiumCdpJsRunner?> tryCreate({
     String? executablePath,
+    String? userAgent,
     Duration timeout = const Duration(seconds: 25),
   }) async {
     final binary = await _findExecutable(executablePath);
     if (binary == null) return null;
 
+    final effectiveUa = (userAgent != null && userAgent.isNotEmpty)
+        ? userAgent
+        : YoutubeApiClient.defaultBrowserUserAgent;
     final userDataDir = await Directory.systemTemp.createTemp('yt_cdp_');
     Process? process;
     WebSocket? ws;
@@ -89,6 +94,7 @@ class ChromiumCdpJsRunner extends BaseWebJsRunner {
         '--disable-extensions',
         '--disable-background-networking',
         '--disable-sync',
+        '--user-agent=$effectiveUa',
         '--remote-debugging-port=0',
         '--user-data-dir=${userDataDir.path}',
         'about:blank',

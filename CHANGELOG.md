@@ -1,3 +1,11 @@
+## 3.3.1
+- Update EJS challenge solver modules (`ejs_modules.g.dart`) from `0.8.0` to `0.9.0`.
+- Unify desktop browser `User-Agent` via `YoutubeApiClient.defaultBrowserUserAgent` across `YoutubeApiClient.webRemix`/`web`, `YoutubeHttpClient.defaultHeaders`, `WatchPage.get`, `BotGuardPoTokenProvider`, `ChromiumCdpJsRunner` (`--user-agent`), and `WebViewJsRunner` (`setUserAgent`).
+- Add lightweight BotGuard session reminting via `/youtubei/v1/att/get` (`eacrToken` + `interpreterHash`) on `forceRefresh` / TTL expiry with automatic fallback to `/watch` scraping.
+- Use live `INNERTUBE_CLIENT_VERSION` from `WatchPage.ytCfg` for `YoutubeApiClient.web` `/player` and SABR bootstrap requests while preserving `WEB_REMIX`'s `1.x` version.
+- Attach ready late PO tokens immediately on the next `SabrStream` round without waiting for the 80-second media limit or `StreamProtectionStatus`.
+- Decode SABR `MediaHeader` field `17` (`dataOffset`) for resumed partial segments, validating wire lengths against `contentLength - dataOffset` and emitting `SabrChunk.startRange` at `startRange + dataOffset`.
+
 ## 3.3.0
 - Add pure-Dart SABR/UMP streaming transport (`SabrStream`, `SabrAudioStreamInfo`, `SabrVideoStreamInfo`, `StreamClient.openSabrStream`), falling back cleanly to SABR streams when direct stream URLs return HTTP 403.
 - Add `BasePoTokenProvider` and `BotGuardPoTokenProvider` along with shared `BaseWebJsRunner` (`ChromiumCdpJsRunner` for desktop and companion package `youtube_explode_webview` for Flutter WebView), `RunnerEJSSolver`, and `YoutubeClientPoPolicy`.

@@ -157,9 +157,13 @@ class SabrStream {
     required void Function(StreamSubscription<List<int>>? sub)
     registerActiveSub,
   }) async {
+    Uint8List? readyLateToken;
     Future<Uint8List?>? pendingTokenFuture;
     if (bootstrap.poToken == null && lateTokenSupplier != null) {
-      pendingTokenFuture = _fetchLateToken(lateTokenSupplier!);
+      pendingTokenFuture = _fetchLateToken(lateTokenSupplier!).then((tok) {
+        readyLateToken = tok;
+        return tok;
+      });
     }
 
     var poToken = bootstrap.poToken;
@@ -219,7 +223,9 @@ class SabrStream {
       if (isCancelled()) return;
       retryWithToken = false;
 
-      if (poToken == null &&
+      if (poToken == null && readyLateToken != null && requestNumber > 0) {
+        poToken = readyLateToken;
+      } else if (poToken == null &&
           pendingTokenFuture != null &&
           playerTimeMs >= _lateTokenMediaLimitMs) {
         poToken = await pendingTokenFuture;

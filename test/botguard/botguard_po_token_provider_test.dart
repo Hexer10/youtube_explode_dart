@@ -191,6 +191,190 @@ window.ytAtN(cb, {'R': ${jsonEncode(jsonEncode(challengeObj))}});
         expect(res4?.streamingDataPoToken, 'pot_ddddddddddd');
       },
     );
+
+    test('remints via /att/get with eacrToken and interpreterHash on forceRefresh without re-fetching /watch', () async {
+      var watchFetches = 0;
+      var attGetCalls = 0;
+      Map<String, dynamic>? attGetBody;
+      Uri? attGetUri;
+
+      const challengeObj = {
+        'bgChallenge': {
+          'interpreterUrl': {
+            'privateDoNotAccessOrElseTrustedResourceUrlWrappedValue': 'https://www.google.com/js/th/AbCdEfGhIjKlMnOpQrStUvWxYz123456.js',
+          },
+          'interpreterHash': 'hash-initial',
+          'program': 'prog-abc',
+          'globalName': 'trayride',
+        },
+      };
+      const remintedChallengeObj = {
+        'bgChallenge': {
+          'interpreterUrl': {
+            'privateDoNotAccessOrElseTrustedResourceUrlWrappedValue': 'https://www.google.com/js/th/AbCdEfGhIjKlMnOpQrStUvWxYz123456.js',
+          },
+          'interpreterHash': 'hash-rotated',
+          'program': 'prog-def',
+          'globalName': 'trayride',
+        },
+      };
+
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/watch') {
+          watchFetches++;
+          return http.Response(
+            '''
+<!doctype html><html><head><script>
+ytcfg.set({"EVENT_ID":"ev-remint","VISITOR_DATA":"vd-1","STS":20801,"INNERTUBE_CLIENT_VERSION":"2.20261201.00.00","INNERTUBE_API_KEY":"key-xyz"});
+window.ytAtN(cb, {'R': ${jsonEncode(jsonEncode(challengeObj))}, 'T': 'eacr-tok-1'});
+</script></head><body></body></html>
+''',
+            200,
+            request: req,
+          );
+        }
+        if (req.url.path == '/youtubei/v1/att/get') {
+          attGetCalls++;
+          attGetUri = req.url;
+          attGetBody = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode(remintedChallengeObj),
+            200,
+            request: req,
+          );
+        }
+        if (req.url.host == 'www.google.com') {
+          return http.Response(
+            'var trayride = { a: function(){} };',
+            200,
+            request: req,
+          );
+        }
+        if (req.url.path == '/api/jnn/v1/GenerateIT') {
+          final b64 = base64Url.encode([1, 2, 3, 4]);
+          return http.Response(jsonEncode([b64, 3600]), 200, request: req);
+        }
+        return http.Response('Not found', 404, request: req);
+      });
+
+      final httpClient = YoutubeHttpClient(mockClient);
+      final runner = _FakeWebJsRunner();
+      final provider = BotGuardPoTokenProvider(
+        runner: runner,
+        httpClient: httpClient,
+        ownsRunner: true,
+      );
+      addTearDown(() {
+        provider.dispose();
+        httpClient.close();
+      });
+
+      final res1 = await provider.getPoToken(
+        client: YoutubeApiClient.webRemix,
+        videoId: VideoId('aaaaaaaaaaa'),
+      );
+      expect(res1?.streamingDataPoToken, 'pot_aaaaaaaaaaa');
+      expect(watchFetches, 1);
+      expect(attGetCalls, 0);
+
+      // forceRefresh reuses eacrToken + interpreterHash via /att/get without touching /watch.
+      final res2 = await provider.getPoToken(
+        client: YoutubeApiClient.webRemix,
+        videoId: VideoId('bbbbbbbbbbb'),
+        forceRefresh: true,
+      );
+      expect(res2?.streamingDataPoToken, 'pot_bbbbbbbbbbb');
+      expect(watchFetches, 1);
+      expect(attGetCalls, 1);
+      expect(attGetUri?.queryParameters['key'], 'key-xyz');
+      expect(attGetBody?['eacrToken'], 'eacr-tok-1');
+      expect(attGetBody?['interpreterHash'], 'hash-initial');
+
+      // Subsequent forceRefresh sends the rotated interpreterHash.
+      await provider.getPoToken(
+        client: YoutubeApiClient.webRemix,
+        videoId: VideoId('ccccccccccc'),
+        forceRefresh: true,
+      );
+      expect(watchFetches, 1);
+      expect(attGetCalls, 2);
+      expect(attGetBody?['interpreterHash'], 'hash-rotated');
+    });
+
+    test('falls back to /watch scrape when /att/get remint fails', () async {
+      var watchFetches = 0;
+      var attGetCalls = 0;
+
+      const challengeObj = {
+        'bgChallenge': {
+          'interpreterUrl': {
+            'privateDoNotAccessOrElseTrustedResourceUrlWrappedValue': 'https://www.google.com/js/th/AbCdEfGhIjKlMnOpQrStUvWxYz123456.js',
+          },
+          'interpreterHash': 'hash-initial',
+          'program': 'prog-abc',
+          'globalName': 'trayride',
+        },
+      };
+
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/watch') {
+          watchFetches++;
+          return http.Response(
+            '''
+<!doctype html><html><head><script>
+ytcfg.set({"EVENT_ID":"ev-fallback","VISITOR_DATA":"vd-1","STS":20801});
+window.ytAtN(cb, {'R': ${jsonEncode(jsonEncode(challengeObj))}, 'T': 'eacr-tok-2'});
+</script></head><body></body></html>
+''',
+            200,
+            request: req,
+          );
+        }
+        if (req.url.path == '/youtubei/v1/att/get') {
+          attGetCalls++;
+          return http.Response('Internal error', 500, request: req);
+        }
+        if (req.url.host == 'www.google.com') {
+          return http.Response(
+            'var trayride = { a: function(){} };',
+            200,
+            request: req,
+          );
+        }
+        if (req.url.path == '/api/jnn/v1/GenerateIT') {
+          final b64 = base64Url.encode([1, 2, 3, 4]);
+          return http.Response(jsonEncode([b64, 3600]), 200, request: req);
+        }
+        return http.Response('Not found', 404, request: req);
+      });
+
+      final httpClient = YoutubeHttpClient(mockClient);
+      final runner = _FakeWebJsRunner();
+      final provider = BotGuardPoTokenProvider(
+        runner: runner,
+        httpClient: httpClient,
+        ownsRunner: true,
+      );
+      addTearDown(() {
+        provider.dispose();
+        httpClient.close();
+      });
+
+      await provider.getPoToken(
+        client: YoutubeApiClient.webRemix,
+        videoId: VideoId('aaaaaaaaaaa'),
+      );
+      expect(watchFetches, 1);
+
+      final res2 = await provider.getPoToken(
+        client: YoutubeApiClient.webRemix,
+        videoId: VideoId('bbbbbbbbbbb'),
+        forceRefresh: true,
+      );
+      expect(res2?.streamingDataPoToken, 'pot_bbbbbbbbbbb');
+      expect(attGetCalls, 1);
+      expect(watchFetches, 2);
+    });
   });
 
   group('RunnerEJSSolver', () {

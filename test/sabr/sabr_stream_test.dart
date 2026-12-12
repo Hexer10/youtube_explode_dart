@@ -39,6 +39,7 @@ Uint8List _mediaHeader({
   required int startMs,
   required int durationMs,
   required int contentLength,
+  int dataOffset = 0,
 }) {
   final w = ProtoWriter()
     ..int32(1, headerId)
@@ -51,6 +52,9 @@ Uint8List _mediaHeader({
     ..int64(11, startMs)
     ..int64(12, durationMs)
     ..int64(14, contentLength);
+  if (dataOffset != 0) {
+    w.int64(17, dataOffset);
+  }
   return w.toBytes();
 }
 
@@ -559,6 +563,231 @@ void main() {
             SabrFailureKind.network,
           ),
         ),
+      );
+    });
+
+    test('attaches ready lateTokenSupplier on the next round before 80s media limit', () async {
+      final tokenCompleter = Completer<Uint8List?>();
+      final roundPoTokens = <Uint8List?>[];
+      final initBytes = Uint8List.fromList([1, 2]);
+      final seg1Bytes = Uint8List.fromList([3, 4]);
+      final seg2Bytes = Uint8List.fromList([5, 6]);
+
+      Uint8List? extractPoToken(Uint8List requestBody) {
+        final r = ProtoReader(requestBody);
+        while (r.hasRemaining) {
+          final tag = r.tag();
+          if (tag.field == 19) {
+            final ctx = r.slice();
+            while (ctx.hasRemaining) {
+              final ctag = ctx.tag();
+              if (ctag.field == 2) {
+                return ctx.bytes(1024);
+              }
+              ctx.skip(ctag);
+            }
+          } else {
+            r.skip(tag);
+          }
+        }
+        return null;
+      }
+
+      var round = 0;
+      final mockClient = MockClient((req) async {
+        round++;
+        roundPoTokens.add(extractPoToken(req.bodyBytes));
+        if (round == 1) {
+          // Complete late token before round 2 starts.
+          tokenCompleter.complete(Uint8List.fromList([42, 43, 44]));
+          await Future<void>.delayed(Duration.zero);
+          final body =
+              (BytesBuilder()
+                    ..add(
+                      _part(
+                        UmpPartType.mediaHeader,
+                        _mediaHeader(
+                          headerId: 0,
+                          itag: 251,
+                          startRange: 0,
+                          isInit: true,
+                          seq: 0,
+                          startMs: 0,
+                          durationMs: 0,
+                          contentLength: initBytes.length,
+                        ),
+                      ),
+                    )
+                    ..add(_part(UmpPartType.media, [0, ...initBytes]))
+                    ..add(_part(UmpPartType.mediaEnd, [0]))
+                    ..add(
+                      _part(
+                        UmpPartType.mediaHeader,
+                        _mediaHeader(
+                          headerId: 1,
+                          itag: 251,
+                          startRange: 2,
+                          isInit: false,
+                          seq: 1,
+                          startMs: 0,
+                          durationMs: 5000,
+                          contentLength: seg1Bytes.length,
+                        ),
+                      ),
+                    )
+                    ..add(_part(UmpPartType.media, [1, ...seg1Bytes]))
+                    ..add(_part(UmpPartType.mediaEnd, [1])))
+                  .takeBytes();
+          return http.Response.bytes(
+            body,
+            200,
+            headers: {'content-type': 'application/vnd.yt-ump'},
+            request: req,
+          );
+        }
+
+        final body =
+            (BytesBuilder()
+                  ..add(
+                    _part(
+                      UmpPartType.mediaHeader,
+                      _mediaHeader(
+                        headerId: 2,
+                        itag: 251,
+                        startRange: 4,
+                        isInit: false,
+                        seq: 2,
+                        startMs: 5000,
+                        durationMs: 5000,
+                        contentLength: seg2Bytes.length,
+                      ),
+                    ),
+                  )
+                  ..add(_part(UmpPartType.media, [2, ...seg2Bytes]))
+                  ..add(_part(UmpPartType.mediaEnd, [2]))
+                  ..add(_part(UmpPartType.endOfTrack, [])))
+                .takeBytes();
+        return http.Response.bytes(
+          body,
+          200,
+          headers: {'content-type': 'application/vnd.yt-ump'},
+          request: req,
+        );
+      });
+
+      final httpClient = YoutubeHttpClient(mockClient);
+      addTearDown(httpClient.close);
+
+      await SabrStream(
+        httpClient: httpClient,
+        bootstrap: makeBootstrap(),
+        lateTokenSupplier: () => tokenCompleter.future,
+        retryDelay: (_) async {},
+      ).bytes().drain<void>();
+
+      expect(roundPoTokens, hasLength(2));
+      expect(roundPoTokens[0], isNull);
+      expect(roundPoTokens[1], orderedEquals([42, 43, 44]));
+    });
+
+    test('accepts resumed segment with dataOffset and rejects dataOffset exceeding contentLength', () async {
+      final initBytes = Uint8List.fromList([1, 2]);
+      final resumedSlice = Uint8List.fromList([10, 11, 12, 13, 14]);
+
+      final okClient = YoutubeHttpClient(
+        MockClient((req) async {
+          final body =
+              (BytesBuilder()
+                    ..add(
+                      _part(
+                        UmpPartType.mediaHeader,
+                        _mediaHeader(
+                          headerId: 0,
+                          itag: 251,
+                          startRange: 0,
+                          isInit: true,
+                          seq: 0,
+                          startMs: 0,
+                          durationMs: 0,
+                          contentLength: initBytes.length,
+                        ),
+                      ),
+                    )
+                    ..add(_part(UmpPartType.media, [0, ...initBytes]))
+                    ..add(_part(UmpPartType.mediaEnd, [0]))
+                    ..add(
+                      _part(
+                        UmpPartType.mediaHeader,
+                        _mediaHeader(
+                          headerId: 1,
+                          itag: 251,
+                          startRange: 10,
+                          isInit: false,
+                          seq: 1,
+                          startMs: 0,
+                          durationMs: 10000,
+                          contentLength: 8,
+                          dataOffset: 3,
+                        ),
+                      ),
+                    )
+                    ..add(_part(UmpPartType.media, [1, ...resumedSlice]))
+                    ..add(_part(UmpPartType.mediaEnd, [1]))
+                    ..add(_part(UmpPartType.endOfTrack, [])))
+                  .takeBytes();
+          return http.Response.bytes(
+            body,
+            200,
+            headers: {'content-type': 'application/vnd.yt-ump'},
+            request: req,
+          );
+        }),
+      );
+      addTearDown(okClient.close);
+
+      final chunks = await SabrStream(
+        httpClient: okClient,
+        bootstrap: makeBootstrap(),
+        retryDelay: (_) async {},
+      ).chunks().toList();
+
+      expect(chunks, hasLength(2));
+      expect(chunks[1].startRange, 13);
+      expect(chunks[1].data, orderedEquals(resumedSlice));
+
+      final badClient = YoutubeHttpClient(
+        MockClient((req) async {
+          final body = _part(
+            UmpPartType.mediaHeader,
+            _mediaHeader(
+              headerId: 1,
+              itag: 251,
+              startRange: 10,
+              isInit: false,
+              seq: 1,
+              startMs: 0,
+              durationMs: 10000,
+              contentLength: 4,
+              dataOffset: 8,
+            ),
+          );
+          return http.Response.bytes(
+            body,
+            200,
+            headers: {'content-type': 'application/vnd.yt-ump'},
+            request: req,
+          );
+        }),
+      );
+      addTearDown(badClient.close);
+
+      await expectLater(
+        SabrStream(
+          httpClient: badClient,
+          bootstrap: makeBootstrap(),
+          retryDelay: (_) async {},
+        ).chunks().drain<void>(),
+        throwsA(isA<SabrProtocolException>()),
       );
     });
   });

@@ -54,7 +54,9 @@ abstract final class SabrProtoCodec {
         2,
         (f) => _writeFormatId(
           f,
-          mediaType == SabrMediaType.audio ? bootstrap.audioFormat : videoFormat,
+          mediaType == SabrMediaType.audio
+              ? bootstrap.audioFormat
+              : videoFormat,
         ),
       );
     }
@@ -129,6 +131,7 @@ abstract final class SabrProtoCodec {
     var startMs = 0;
     var durationMs = 0;
     var contentLength = 0;
+    var dataOffset = 0;
     var hasTimeRange = false;
     var rangeStartTicks = 0;
     var rangeDurationTicks = 0;
@@ -212,6 +215,9 @@ abstract final class SabrProtoCodec {
                 rangeReader.skip(subTag);
             }
           }
+        case 17:
+          _requireWireType(tag, 0);
+          dataOffset = reader.unsignedValue();
         default:
           reader.skip(tag);
       }
@@ -245,6 +251,7 @@ abstract final class SabrProtoCodec {
       startMs: startMs,
       durationMs: durationMs,
       contentLength: contentLength,
+      dataOffset: dataOffset,
     );
   }
 

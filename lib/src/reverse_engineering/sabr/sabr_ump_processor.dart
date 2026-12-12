@@ -143,6 +143,13 @@ class SabrUmpProcessor {
             'Unsupported compression ${header.compressionAlgorithm} for SABR media segment',
           );
         }
+        if (header.contentLength > 0 &&
+            header.dataOffset > header.contentLength) {
+          throw SabrProtocolException(
+            'SABR segment ${header.sequenceNumber} dataOffset ${header.dataOffset} '
+            'exceeds content length ${header.contentLength}',
+          );
+        }
         if (collect && header.contentLength > maxCollectedSegmentSize) {
           throw SabrProtocolException(
             'SABR segment is too large: ${header.contentLength} bytes',
@@ -179,6 +186,9 @@ class SabrUmpProcessor {
     }
   }
 
+  int _expectedWireBytes(SabrMediaHeader header) =>
+      header.contentLength > 0 ? header.contentLength - header.dataOffset : 0;
+
   void _appendMediaSlice(Uint8List data, int from, int to) {
     var pos = from;
     if (_expectingMediaHeaderId) {
@@ -199,8 +209,8 @@ class SabrUmpProcessor {
     if (payloadSize <= 0) return;
 
     segment.byteCount += payloadSize;
-    if (segment.header.contentLength > 0 &&
-        segment.byteCount > segment.header.contentLength) {
+    final expectedBytes = _expectedWireBytes(segment.header);
+    if (expectedBytes > 0 && segment.byteCount > expectedBytes) {
       throw SabrProtocolException(
         'SABR segment ${segment.header.sequenceNumber} exceeded its content length',
       );
@@ -229,11 +239,11 @@ class SabrUmpProcessor {
         'UMP MEDIA_END refers to unknown header ID $headerId',
       );
     }
-    if (pending.header.contentLength > 0 &&
-        pending.byteCount != pending.header.contentLength) {
+    final expectedBytes = _expectedWireBytes(pending.header);
+    if (expectedBytes > 0 && pending.byteCount != expectedBytes) {
       throw SabrProtocolException(
         'SABR segment ${pending.header.sequenceNumber} has ${pending.byteCount} bytes, '
-        'expected ${pending.header.contentLength}',
+        'expected $expectedBytes',
       );
     }
     if (!pending.collect) return null;

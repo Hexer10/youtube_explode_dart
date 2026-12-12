@@ -5,6 +5,12 @@ class YoutubeApiClient {
 
   const YoutubeApiClient(this.payload, this.apiUrl, {this.headers = const {}});
 
+  /// Default desktop browser User-Agent shared across Web InnerTube clients,
+  /// watch-page scraping, BotGuard attestation, and JS runners.
+  static const String defaultBrowserUserAgent =
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36';
+
   YoutubeApiClient.fromJson(Map<String, dynamic> json)
     : payload = json['payload'],
       apiUrl = json['apiUrl'],
@@ -256,8 +262,7 @@ class YoutubeApiClient {
         'client': {
           'clientName': 'WEB_REMIX',
           'clientVersion': '1.20260707.12.00',
-          'userAgent':
-              'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
+          'userAgent': defaultBrowserUserAgent,
           'hl': 'en',
           'gl': 'US',
           'timeZone': 'UTC',
@@ -268,9 +273,7 @@ class YoutubeApiClient {
       'racyCheckOk': true,
     },
     'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
-    headers: {
-      'Origin': 'https://music.youtube.com',
-    },
+    headers: {'Origin': 'https://music.youtube.com'},
   );
 
   /// Standard desktop Web client supporting SABR, cookies, and GVS PO Tokens.
@@ -280,8 +283,7 @@ class YoutubeApiClient {
         'client': {
           'clientName': 'WEB',
           'clientVersion': '2.20260708.00.00',
-          'userAgent':
-              'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
+          'userAgent': defaultBrowserUserAgent,
           'hl': 'en',
           'gl': 'US',
           'timeZone': 'UTC',
@@ -292,9 +294,7 @@ class YoutubeApiClient {
       'racyCheckOk': true,
     },
     'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-    headers: {
-      'Origin': 'https://www.youtube.com',
-    },
+    headers: {'Origin': 'https://www.youtube.com'},
   );
 
   /// Cookieless TVHTML5_SIMPLY client requiring both player and GVS PO Tokens.
@@ -314,9 +314,7 @@ class YoutubeApiClient {
       'racyCheckOk': true,
     },
     'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-    headers: {
-      'Origin': 'https://www.youtube.com',
-    },
+    headers: {'Origin': 'https://www.youtube.com'},
   );
 
   @Deprecated('Youtube always requires authentication for this client')

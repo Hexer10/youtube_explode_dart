@@ -46,11 +46,18 @@ class VideoController {
     final rawClient = rawContext['client'] as Map<String, dynamic>;
     final userAgent = rawClient['userAgent'] as String?;
     final clientName = rawClient['clientName'] as String;
-    final clientVersion = rawClient['clientVersion'] as String?;
     final ytCfg = watchPage?.ytCfg;
+    final liveWebVersion = clientName == 'WEB'
+        ? ((ytCfg?['INNERTUBE_CLIENT_VERSION'] as String?) ??
+              (ytCfg?['INNERTUBE_CONTEXT_CLIENT_VERSION'] as String?))
+        : null;
+    final clientVersion = (liveWebVersion != null && liveWebVersion.isNotEmpty)
+        ? liveWebVersion
+        : (rawClient['clientVersion'] as String?);
     final policy = YoutubeClientPoPolicy.forClientName(clientName);
 
-    var visitorData = (visitorDataOverride != null && visitorDataOverride.isNotEmpty)
+    var visitorData =
+        (visitorDataOverride != null && visitorDataOverride.isNotEmpty)
         ? visitorDataOverride
         : (ytCfg?['VISITOR_DATA'] as String?) ??
               ((ytCfg?['INNERTUBE_CONTEXT'] as Map?)?['client']
@@ -86,6 +93,9 @@ class VideoController {
 
     Future<PlayerResponse> postPlayer(String? vd) async {
       final clonedClient = Map<String, dynamic>.from(rawClient);
+      if (clientVersion != null && clientVersion.isNotEmpty) {
+        clonedClient['clientVersion'] = clientVersion;
+      }
       if (vd != null && vd.isNotEmpty) {
         clonedClient['visitorData'] = vd;
       }
@@ -106,9 +116,7 @@ class VideoController {
             },
           },
         if (sessionPoToken != null && sessionPoToken.isNotEmpty)
-          'serviceIntegrityDimensions': {
-            'poToken': sessionPoToken,
-          },
+          'serviceIntegrityDimensions': {'poToken': sessionPoToken},
       };
 
       final content = await httpClient.postString(

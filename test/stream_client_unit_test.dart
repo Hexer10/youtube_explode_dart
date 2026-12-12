@@ -1154,5 +1154,111 @@ window.ytAtN(cb, {'R': ${jsonEncode(jsonEncode({
       }
       expect(discardItags, equals([251]));
     });
+
+    test('uses live INNERTUBE_CLIENT_VERSION from watchPage for WEB but preserves WEB_REMIX version', () async {
+      final seenBodyVersions = <String, String?>{};
+      final seenHeaderVersions = <String, String?>{};
+
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/watch') {
+          return http.Response(
+            '''
+<!doctype html><html><head>
+<meta property="og:url" content="https://www.youtube.com/watch?v=abcdefghijk">
+<script>
+ytcfg.set({"VISITOR_DATA":"vd-1","INNERTUBE_CLIENT_VERSION":"2.20261212.01.00","STS":20900});
+</script>
+</head><body><div id="player"></div></body></html>
+''',
+            200,
+            request: req,
+          );
+        }
+        if (req.url.path.endsWith('/youtubei/v1/player')) {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final client = body['context']['client'] as Map<String, dynamic>;
+          final name = client['clientName'] as String;
+          seenBodyVersions[name] = client['clientVersion'] as String?;
+          seenHeaderVersions[name] = req.headers['X-Youtube-Client-Version'];
+          return http.Response(
+            jsonEncode({
+              'playabilityStatus': {'status': 'OK'},
+              'videoDetails': {
+                'videoId': 'abcdefghijk',
+                'title': 'Song',
+                'author': 'Artist',
+                'lengthSeconds': '10',
+                'channelId': 'UC123',
+              },
+              'streamingData': {
+                'serverAbrStreamingUrl':
+                    'https://rr1.googlevideo.com/videoplayback?id=1',
+                'adaptiveFormats': [
+                  {
+                    'itag': 251,
+                    'mimeType': 'audio/webm; codecs="opus"',
+                    'bitrate': 128000,
+                    'lastModified': '1700000000',
+                    'approxDurationMs': '10000',
+                    'contentLength': '2048',
+                  },
+                  {
+                    'itag': 160,
+                    'mimeType': 'video/mp4; codecs="avc1.4d400c"',
+                    'bitrate': 100000,
+                    'width': 256,
+                    'height': 144,
+                    'lastModified': '1700000000',
+                    'approxDurationMs': '10000',
+                    'contentLength': '1024',
+                  },
+                ],
+              },
+              'playerConfig': {
+                'mediaCommonConfig': {
+                  'mediaUstreamerRequestConfig': {
+                    'videoPlaybackUstreamerConfig': base64Url.encode([1, 2, 3]),
+                  },
+                },
+              },
+            }),
+            200,
+            request: req,
+          );
+        }
+        return http.Response('Not found', 404, request: req);
+      });
+
+      final yt = YoutubeExplode(httpClient: YoutubeHttpClient(mockClient));
+      addTearDown(yt.close);
+
+      final webManifest = await yt.videos.streams.getManifest(
+        'abcdefghijk',
+        ytClients: const [YoutubeApiClient.web],
+        requireWatchPage: true,
+      );
+      expect(seenBodyVersions['WEB'], '2.20261212.01.00');
+      expect(seenHeaderVersions['WEB'], '2.20261212.01.00');
+      expect(
+        webManifest.sabrAudio.single.sabrBootstrap.clientVersion,
+        '2.20261212.01.00',
+      );
+
+      final remixManifest = await yt.videos.streams.getManifest(
+        'abcdefghijk',
+        ytClients: const [YoutubeApiClient.webRemix],
+        requireWatchPage: true,
+      );
+      final expectedRemixVersion =
+          (YoutubeApiClient.webRemix.payload['context']['client']
+                  as Map<String, dynamic>)['clientVersion']
+              as String;
+      expect(seenBodyVersions['WEB_REMIX'], expectedRemixVersion);
+      expect(seenHeaderVersions['WEB_REMIX'], expectedRemixVersion);
+      expect(
+        remixManifest.sabrAudio.single.sabrBootstrap.clientVersion,
+        expectedRemixVersion,
+      );
+    });
   });
 }

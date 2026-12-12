@@ -132,6 +132,24 @@ String parseAttestationInterpreterUrl(String rawAttestation) {
   }
 }
 
+/// Extracts `bgChallenge.interpreterHash` from [rawAttestation], or `null` if absent.
+String? parseAttestationInterpreterHash(String rawAttestation) {
+  if (rawAttestation.length > _attestationLimit) return null;
+  try {
+    final root = json.decode(rawAttestation);
+    if (root is! Map<String, dynamic>) return null;
+    if (root.length > _jsonFieldLimit) return null;
+    final challenge = root['bgChallenge'];
+    if (challenge is! Map<String, dynamic>) return null;
+    if (challenge.length > _jsonFieldLimit) return null;
+    final hash = challenge['interpreterHash'];
+    if (hash is String && hash.isNotEmpty) return hash;
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Validates that [value] points to a trusted Google BotGuard interpreter URL.
 String requireTrustedAttestationInterpreterUrl(String value) {
   _requireSize(value, 2048, 'interpreter URL');

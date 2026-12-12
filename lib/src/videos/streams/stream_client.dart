@@ -574,7 +574,14 @@ class StreamClient {
         (ytClient.payload['context'] as Map<String, dynamic>)['client']
             as Map<String, dynamic>;
     final clientName = clientMap['clientName'] as String;
-    final clientVersion = clientMap['clientVersion'] as String? ?? '';
+    final ytCfg = watchPage?.ytCfg;
+    final liveWebVersion = clientName == 'WEB'
+        ? ((ytCfg?['INNERTUBE_CLIENT_VERSION'] as String?) ??
+              (ytCfg?['INNERTUBE_CONTEXT_CLIENT_VERSION'] as String?))
+        : null;
+    final clientVersion = (liveWebVersion != null && liveWebVersion.isNotEmpty)
+        ? liveWebVersion
+        : (clientMap['clientVersion'] as String? ?? '');
     final clientNameId = YoutubeApiClient.clientIdForClientName(clientName);
     if (clientNameId == null) return;
     final clientUa = clientMap['userAgent'] as String?;

@@ -100,5 +100,26 @@ void main() {
       expect(() => runner.handleChannelMessage('[1,2,3]'), returnsNormally);
       runner.dispose();
     });
+
+    test(
+      'uses defaultBrowserUserAgent unless a custom userAgent is supplied',
+      () {
+        final defaultRunner = WebViewJsRunner();
+        expect(
+          defaultRunner.userAgent,
+          WebViewJsRunner.defaultBrowserUserAgent,
+        );
+        defaultRunner.dispose();
+
+        final emptyRunner = WebViewJsRunner(userAgent: '');
+        expect(emptyRunner.userAgent, WebViewJsRunner.defaultBrowserUserAgent);
+        emptyRunner.dispose();
+
+        const customUa = 'CustomAgent/1.0';
+        final customRunner = WebViewJsRunner(userAgent: customUa);
+        expect(customRunner.userAgent, customUa);
+        customRunner.dispose();
+      },
+    );
   });
 }

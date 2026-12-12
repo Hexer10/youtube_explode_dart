@@ -108,36 +108,35 @@ class SabrBootstrap {
   });
 
   /// Returns a copy with an updated [poToken] or [serverAbrStreamingUrl].
-  SabrBootstrap copyWith({
-    String? serverAbrStreamingUrl,
-    Uint8List? poToken,
-  }) => SabrBootstrap(
-    videoId: videoId,
-    serverAbrStreamingUrl: serverAbrStreamingUrl ?? this.serverAbrStreamingUrl,
-    videoPlaybackUstreamerConfig: videoPlaybackUstreamerConfig,
-    clientNameId: clientNameId,
-    clientVersion: clientVersion,
-    audioFormat: audioFormat,
-    discardVideoFormat: discardVideoFormat,
-    discardVideoHeight: discardVideoHeight,
-    selectedVideoFormat: selectedVideoFormat,
-    selectedVideoWidth: selectedVideoWidth,
-    selectedVideoHeight: selectedVideoHeight,
-    selectedVideoContentLengthBytes: selectedVideoContentLengthBytes,
-    selectedVideoMimeType: selectedVideoMimeType,
-    selectedVideoBitrate: selectedVideoBitrate,
-    durationMs: durationMs,
-    contentLengthBytes: contentLengthBytes,
-    mimeType: mimeType,
-    audioTrackId: audioTrackId,
-    isDrc: isDrc,
-    poToken: poToken ?? this.poToken,
-    requestUserAgent: requestUserAgent,
-    requestOrigin: requestOrigin,
-    tokenVisitorData: tokenVisitorData,
-    initRange: initRange,
-    indexRange: indexRange,
-  );
+  SabrBootstrap copyWith({String? serverAbrStreamingUrl, Uint8List? poToken}) =>
+      SabrBootstrap(
+        videoId: videoId,
+        serverAbrStreamingUrl:
+            serverAbrStreamingUrl ?? this.serverAbrStreamingUrl,
+        videoPlaybackUstreamerConfig: videoPlaybackUstreamerConfig,
+        clientNameId: clientNameId,
+        clientVersion: clientVersion,
+        audioFormat: audioFormat,
+        discardVideoFormat: discardVideoFormat,
+        discardVideoHeight: discardVideoHeight,
+        selectedVideoFormat: selectedVideoFormat,
+        selectedVideoWidth: selectedVideoWidth,
+        selectedVideoHeight: selectedVideoHeight,
+        selectedVideoContentLengthBytes: selectedVideoContentLengthBytes,
+        selectedVideoMimeType: selectedVideoMimeType,
+        selectedVideoBitrate: selectedVideoBitrate,
+        durationMs: durationMs,
+        contentLengthBytes: contentLengthBytes,
+        mimeType: mimeType,
+        audioTrackId: audioTrackId,
+        isDrc: isDrc,
+        poToken: poToken ?? this.poToken,
+        requestUserAgent: requestUserAgent,
+        requestOrigin: requestOrigin,
+        tokenVisitorData: tokenVisitorData,
+        initRange: initRange,
+        indexRange: indexRange,
+      );
 
   @override
   String toString() =>
@@ -178,6 +177,7 @@ class SabrMediaHeader {
   final int startMs;
   final int durationMs;
   final int contentLength;
+  final int dataOffset;
 
   const SabrMediaHeader({
     required this.headerId,
@@ -190,6 +190,7 @@ class SabrMediaHeader {
     this.startMs = 0,
     this.durationMs = 0,
     this.contentLength = 0,
+    this.dataOffset = 0,
   });
 }
 
@@ -215,7 +216,7 @@ class SabrSegment {
 
   SabrChunk toChunk() => SabrChunk(
     data: data,
-    startRange: header.startRange,
+    startRange: header.startRange + header.dataOffset,
     isInitialization: header.isInitSegment,
     sequenceNumber: header.isInitSegment ? null : header.sequenceNumber,
     startMs: header.isInitSegment ? null : header.startMs,
