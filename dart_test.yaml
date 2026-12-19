@@ -1,0 +1,4 @@
+tags:
+  live:
+    # Opt-in fast live maintainer smoke tests (local-only; skipped in default `dart test`).
+    # Run with: YT_LIVE_TESTS=1 dart test -t live

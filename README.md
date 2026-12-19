@@ -251,6 +251,10 @@ More examples available on [GitHub][Examples].
 Check the [api documentation][API] for additional information.
 You can find how most APIs can be used in the files inside the test/ folder. 
 
+### Maintenance & Testing
+
+For maintainer health checks (EJS solver updates, client version drift, live client-matrix & BotGuard probes), local-only live smoke tests (`YT_LIVE_TESTS=1 dart test -t live`), and the full protocol discovery workflow, see [doc/MAINTENANCE.md](doc/MAINTENANCE.md).
+
 ### Credits
 
 - [Tyrrrz] for creating [YoutubeExplode] in C#

@@ -17,3 +17,8 @@ doc/api/
 
 .flutter-plugins-dependencies
 /coverage/
+
+# Raw player JSON dumps and local cookies used by tool/check_health.dart
+tool/output/
+tool/.cookies
+tool/*.cookies

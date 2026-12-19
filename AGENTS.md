@@ -55,6 +55,8 @@ Signature deciphering and JS challenges go through `BaseJSChallengeSolver`. If a
 
 ## PO Tokens, EJS, and SABR maintenance
 
+For the full maintenance runbook, drift checks, live client-matrix probing, and upstream tracking procedure, see `doc/MAINTENANCE.md`. Use `dart run tool/check_health.dart <ejs|drift|clients|botguard|dump-player>` to inspect live health and `dart run bin/ejs_updater.dart` to refresh `ejs_modules.g.dart`.
+
 - **Pure-Dart boundary**: Keep `dart:io` strictly inside `lib/solvers.dart` (`deno_ejs_solver.dart`, `chromium_cdp_js_runner.dart`) and Flutter strictly inside `packages/youtube_explode_webview/`. Never import `dart:io` into `lib/youtube_explode_dart.dart`, `lib/js_challenge.dart`, `sabr/`, or `botguard/`.
 - **Shared `BaseWebJsRunner` invariants** (`web_js_runner.dart`, `runner_ejs_solver.dart`, `botguard_po_token_provider.dart`, `chromium_cdp_js_runner.dart`, `webview_js_runner.dart`):
   - Keep both callers serialized on the same anchored `https://www.youtube.com/robots.txt` page; `RunnerEJSSolver` must use idempotent `ensureContext` (never `resetContext` when initialized) so BotGuard's minter (`globalThis.__ytBgSignalOutput` / `__ytBgMintToken`) is not wiped mid-bootstrap.
@@ -115,6 +117,7 @@ Throw a subclass of `YoutubeExplodeException`. The message says whether the fail
 - Id parsing, URL parsing, SABR/UMP codec/stream logic (`test/sabr/`), BotGuard/EJS (`test/botguard/`), and offline client policies (`test/stream_client_unit_test.dart`) use mocks/fixtures and do not touch the network.
 - Changes in `packages/youtube_explode_webview/` must also pass `flutter analyze` and `flutter test` inside that package directory.
 - Tests that request YouTube pass `skip: skipGH` (`test/skip_gh.dart`). GitHub Actions is blocked by YouTube.
+- Local-only maintainer live smoke tests live in `test/live_client_smoke_test.dart` (`@Tags(['live'])`), skipped by default unless `YT_LIVE_TESTS=1` (add `YT_LIVE_CHROMIUM=1` to include the Chromium CDP BotGuard/EJS check).
 - A parser fix adds a case to the existing group, or a fixture, for the page shape that broke.
 
 ## Change size
