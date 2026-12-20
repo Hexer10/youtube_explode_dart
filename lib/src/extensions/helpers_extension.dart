@@ -166,38 +166,68 @@ extension StringUtility2 on String? {
     return false;
   }
 
-  /// Format: {quantity} {unit} ago (5 years ago)
+  /// Format: {quantity} {unit} ago (5 years ago, Streamed 3y ago)
   DateTime? toDateTime() {
     if (this == null) {
       return null;
     }
 
-    var parts = this!.trim().split(' ');
-    if (parts.length == 4) {
-      // Streamed x y ago
-      parts = parts.skip(1).toList();
-    }
-
-    if (parts.length != 3) {
+    final match = RegExp(r'^(?:Streamed\s+)?(\d+)\s*([A-Za-z]+)\s+ago$')
+        .firstMatch(this!.trim());
+    if (match == null) {
       return null;
     }
 
-    final qty = int.parse(parts.first);
+    final qty = int.tryParse(match.group(1)!);
+    if (qty == null) {
+      return null;
+    }
 
     // Try to get the unit
-    final unit = parts[1];
+    final unit = match.group(2)!.toLowerCase();
 
-    final time = switch (unit) {
-      _ when unit.startsWith('second') => Duration(seconds: qty),
-      _ when unit.startsWith('minute') => Duration(minutes: qty),
-      _ when unit.startsWith('hour') => Duration(hours: qty),
-      _ when unit.startsWith('day') => Duration(days: qty),
-      _ when unit.startsWith('week') => Duration(days: qty * 7),
-      _ when unit.startsWith('month') => Duration(days: qty * 30),
-      _ when unit.startsWith('year') => Duration(days: qty * 365),
-      _ => throw StateError("Couldn't parse $unit unit of time. "
-          'Please report this to the project page!')
-    };
+    final Duration time;
+    if (unit == 's' ||
+        unit == 'sec' ||
+        unit == 'secs' ||
+        unit.startsWith('second')) {
+      time = Duration(seconds: qty);
+    } else if (unit == 'm' ||
+        unit == 'min' ||
+        unit == 'mins' ||
+        unit.startsWith('minute')) {
+      time = Duration(minutes: qty);
+    } else if (unit == 'h' ||
+        unit == 'hr' ||
+        unit == 'hrs' ||
+        unit.startsWith('hour')) {
+      time = Duration(hours: qty);
+    } else if (unit == 'd' ||
+        unit == 'day' ||
+        unit == 'days' ||
+        unit.startsWith('day')) {
+      time = Duration(days: qty);
+    } else if (unit == 'w' ||
+        unit == 'wk' ||
+        unit == 'wks' ||
+        unit.startsWith('week')) {
+      time = Duration(days: qty * 7);
+    } else if (unit == 'mo' ||
+        unit == 'mos' ||
+        unit == 'mon' ||
+        unit == 'month' ||
+        unit == 'months' ||
+        unit.startsWith('month')) {
+      time = Duration(days: qty * 30);
+    } else if (unit == 'y' ||
+        unit == 'yr' ||
+        unit == 'yrs' ||
+        unit.startsWith('year')) {
+      time = Duration(days: qty * 365);
+    } else {
+      throw StateError("Couldn't parse $unit unit of time. "
+          'Please report this to the project page!');
+    }
 
     return DateTime.now().subtract(time);
   }
