@@ -115,17 +115,33 @@ While it may be tempting to just always use muxed streams, it's important to not
 
 If you want to download the video in maximum quality, you need to download the audio-only and video-only streams separately and then mux them together on your own. There are tools like FFmpeg that let you do that.
 
-### Using a signature solver
-Some youtube clients require you to complete a js challenge in order to download a video. This requires having a full js runtime like deno, nodejs or quickjs.
-Currently the only implemented runtime is deno, see the following snippet for how to use it:
+### Using a signature solver & BotGuard PO tokens
+Some YouTube clients require solving `n` / `sig` JavaScript challenges or minting BotGuard Proof-of-Origin (PO) tokens.
+You can use `DenoEJSSolver` (requires Deno) or a shared `BaseWebJsRunner` (`ChromiumCdpJsRunner` on desktop, or `WebViewJsRunner` from `packages/youtube_explode_webview` on Flutter) for both `RunnerEJSSolver` and `BotGuardPoTokenProvider`:
 
 ```dart
+import 'package:youtube_explode_dart/js_challenge.dart';
 import 'package:youtube_explode_dart/solvers.dart';
 
+// Option A: Deno EJS solver
 final solver = await DenoEJSSolver.init();
-var yt = YoutubeExplode(jsSolver: solver);
+final yt = YoutubeExplode(jsSolver: solver);
 
+// Option B: Headless Chromium CDP runner shared by BotGuard PO tokens + EJS
+final httpClient = YoutubeHttpClient();
+final runner = await ChromiumCdpJsRunner.tryCreate();
+final ytWithPot = YoutubeExplode(
+  httpClient: httpClient,
+  jsSolver: runner != null ? RunnerEJSSolver(runner: runner) : null,
+  poTokenProvider: runner != null
+      ? BotGuardPoTokenProvider(runner: runner, httpClient: httpClient)
+      : null,
+);
+// On shutdown: ytWithPot.close(); runner?.dispose(); (shared runner is not owned by ytWithPot).
 ```
+
+### SABR streaming
+Clients such as `YoutubeApiClient.visionosSabr` or `YoutubeApiClient.webRemix` may return `SabrAudioStreamInfo` / `SabrVideoStreamInfo` entries (`manifest.sabrAudio`, `manifest.sabrVideo`). They stream raw bytes via `yt.videos.streams.get(streamInfo)` or segment chunks (`startRange`, `startMs`) with seeking/readahead control via `yt.videos.streams.openSabrStream(streamInfo, initialPlayerTimeMs: ...).chunks()`. If `SabrProtocolException` reports `SabrFailureKind.attestationRequired`, call `poTokenProvider.invalidateSession()` before retrying.
 
 
 
@@ -234,6 +250,10 @@ More examples available on [GitHub][Examples].
 
 Check the [api documentation][API] for additional information.
 You can find how most APIs can be used in the files inside the test/ folder. 
+
+### Maintenance & Testing
+
+For maintainer health checks (EJS solver updates, client version drift, live client-matrix & BotGuard probes), local-only live smoke tests (`YT_LIVE_TESTS=1 dart test -t live`), and the full protocol discovery workflow, see [doc/MAINTENANCE.md](doc/MAINTENANCE.md).
 
 ### Credits
 

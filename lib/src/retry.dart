@@ -41,8 +41,11 @@ int getExceptionCost(Exception e) {
   if (e is FatalFailureException) {
     return 3;
   }
-  if (e is VideoUnplayableException) {
+  if (e is VideoUnplayableException || e is VideoUnavailableException) {
     return 5;
+  }
+  if (e is SabrProtocolException) {
+    return e.kind == SabrFailureKind.network ? 1 : 5;
   }
   return 1;
 }

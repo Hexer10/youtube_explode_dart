@@ -1,14 +1,22 @@
 import 'dart:collection';
+import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
 import 'package:logging/logging.dart';
 
 import '../../exceptions/exceptions.dart';
 import '../../extensions/helpers_extension.dart';
 import '../../retry.dart';
 import '../../reverse_engineering/challenges/js_challenge.dart';
+import '../../reverse_engineering/challenges/po_token_policy.dart';
+import '../../reverse_engineering/challenges/po_token_provider.dart';
+import '../../reverse_engineering/cipher/cipher_manifest.dart';
 import '../../reverse_engineering/heuristics.dart';
 import '../../reverse_engineering/models/stream_info_provider.dart';
 import '../../reverse_engineering/pages/watch_page.dart';
+import '../../reverse_engineering/player/player_response.dart';
+import '../../reverse_engineering/player/player_source.dart';
 import '../../reverse_engineering/youtube_http_client.dart';
 import '../video_id.dart';
 import '../youtube_api_client.dart';
@@ -21,23 +29,31 @@ class StreamClient {
   final YoutubeHttpClient _httpClient;
   final StreamController _controller;
   final BaseJSChallengeSolver? _jsChallengeSolver;
+  final BasePoTokenProvider? _poTokenProvider;
+  final Map<String, CipherManifest> _cipherManifestCache = {};
 
   /// Initializes an instance of [StreamClient]
-  StreamClient(this._httpClient, {BaseJSChallengeSolver? jsSolver})
-      : _controller = StreamController(_httpClient),
-        _jsChallengeSolver = jsSolver;
+  StreamClient(
+    this._httpClient, {
+    BaseJSChallengeSolver? jsSolver,
+    this._poTokenProvider,
+  }) : _controller = StreamController(_httpClient),
+       _jsChallengeSolver = jsSolver;
 
   /// Gets the manifest that contains information
   /// about available streams in the specified video.
   ///
   /// See [YoutubeApiClient] for all the possible clients that can be set using the [ytClients] parameter.
   /// If [ytClients] is null the library automatically manages the clients, otherwise only the clients provided are used.
-  /// Currently by default the  [YoutubeApiClient.androidSdkless] client is used,
-  /// and if a js solver is provided the [YoutubeApiClient.safari] is used additionally.
+  /// Currently by default the [YoutubeApiClient.visionos] client is used,
+  /// with [YoutubeApiClient.androidVr] as fallback when [ytClients] is null.
+  /// If a js solver is provided, [YoutubeApiClient.safari] is used additionally.
   ///
   ///
   /// Note: if using any android client youtube often prevents downloading the same stream multiple times or downloading more than one stream from the same manifest.
   /// Note: that age restricted videos are no longer support due to the changes in the YouTube API.
+  /// Note: [YoutubeApiClient.androidSdkless] / [YoutubeApiClient.android] often return adaptive
+  /// (audio/video-only) URLs that the CDN rejects with HTTP 403; prefer [YoutubeApiClient.androidVr].
   ///
   /// If [requireWatchPage] (default: true) is set to false the watch page is not used to extract the streams (so the process can be faster) but
   /// it probably will be less reliable.
@@ -55,17 +71,23 @@ class StreamClient {
   ///   }
   /// });
   /// ```
-  Future<StreamManifest> getManifest(dynamic videoId,
-      {@Deprecated(
-          'Use the ytClient parameter instead passing the proper [YoutubeApiClient]s')
-      bool fullManifest = false,
-      List<YoutubeApiClient>? ytClients,
-      bool requireWatchPage = true}) async {
-    assert(ytClients == null || ytClients.isNotEmpty,
-        'ytClients cannot be an empty list');
+  Future<StreamManifest> getManifest(
+    dynamic videoId, {
+    @Deprecated(
+      'Use the ytClient parameter instead passing the proper [YoutubeApiClient]s',
+    )
+    bool fullManifest = false,
+    List<YoutubeApiClient>? ytClients,
+    bool requireWatchPage = true,
+  }) async {
+    assert(
+      ytClients == null || ytClients.isNotEmpty,
+      'ytClients cannot be an empty list',
+    );
 
     videoId = VideoId.fromString(videoId);
-    final clients = ytClients ?? [YoutubeApiClient.androidSdkless];
+    final clients =
+        ytClients ?? [YoutubeApiClient.visionos, YoutubeApiClient.androidVr];
 
     if (_jsChallengeSolver != null && ytClients == null) {
       clients.add(YoutubeApiClient.safari);
@@ -88,36 +110,74 @@ class StreamClient {
     );
 
     Object? lastException;
+    String? hlsManifestUrl;
 
     for (final client in clients) {
       _logger.fine(
-          'Getting stream manifest for video $videoId with client: ${client.payload['context']['client']['clientName']}');
+        'Getting stream manifest for video $videoId with client: ${client.payload['context']['client']['clientName']}',
+      );
+      final clientUa =
+          (client.payload['context']?['client']?['userAgent']) as String?;
+      final probeHeaders = clientUa != null
+          ? <String, String>{'User-Agent': clientUa}
+          : const <String, String>{};
       try {
         await retry(_httpClient, () async {
-          final streams = await _getStreams(
+          String? hlsUrlCandidate;
+          final streams = (await _getStreams(
             videoId,
             ytClient: client,
             requireWatchPage: requireWatchPage,
-          ).toList();
+            onHlsManifest: (url) => hlsUrlCandidate = url,
+          ).toList()).where(_hasPlayableUrl).toList();
           if (streams.isEmpty) {
             throw VideoUnavailableException(
               'Video "$videoId" does not contain any playable streams.',
             );
           }
 
-          final response = await _httpClient.head(streams.first.url);
-          if (response.statusCode == 403) {
-            throw YoutubeExplodeException(
-              'Video $videoId returned 403 (stream: ${streams.first.tag})',
-            );
+          final sabrStreams = streams.whereType<SabrStreamInfo>().toList();
+          final directStreams = streams
+              .where((s) => s is! SabrStreamInfo)
+              .toList();
+          var acceptedStreams = streams;
+          if (directStreams.isNotEmpty) {
+            try {
+              final probe = directStreams.first;
+              await _assertStreamReachable(videoId, probe, probeHeaders);
+
+              // Muxed-only probe can hide CDN 403s on adaptive URLs (e.g. androidSdkless).
+              final adaptive = directStreams.cast<StreamInfo?>().firstWhere(
+                (s) => s is AudioOnlyStreamInfo || s is VideoOnlyStreamInfo,
+                orElse: () => null,
+              );
+              if (adaptive != null && !identical(adaptive, probe)) {
+                await _assertStreamReachable(videoId, adaptive, probeHeaders);
+              }
+            } on FatalFailureException catch (e) {
+              if (sabrStreams.isNotEmpty) {
+                _logger.warning(
+                  'Direct stream probe failed ($e); falling back to '
+                  '${sabrStreams.length} SABR streams for $videoId.',
+                );
+                acceptedStreams = sabrStreams;
+              } else {
+                rethrow;
+              }
+            }
           }
-          uniqueStreams.addAll(streams);
+          uniqueStreams.addAll(acceptedStreams);
+          hlsManifestUrl ??= hlsUrlCandidate;
         });
+        if (uniqueStreams.isNotEmpty) {
+          break;
+        }
       } catch (e, s) {
         _logger.severe(
-            'Failed to get stream manifest for video $videoId with client: ${client.payload['context']['client']['clientName']}. Reason: $e\n',
-            e,
-            s);
+          'Failed to get stream manifest for video $videoId with client: ${client.payload['context']['client']['clientName']}. Reason: $e\n',
+          e,
+          s,
+        );
         lastException = e;
       }
     }
@@ -129,13 +189,19 @@ class StreamClient {
     if (uniqueStreams.isEmpty) {
       if (lastException is Error && lastException.stackTrace != null) {
         throw Error.throwWithStackTrace(
-            lastException, lastException.stackTrace!);
+          lastException,
+          lastException.stackTrace!,
+        );
       }
       throw lastException ??
           VideoUnavailableException(
-              'Video "$videoId" has no available streams');
+            'Video "$videoId" has no available streams',
+          );
     }
-    return StreamManifest(uniqueStreams.toList());
+    return StreamManifest(
+      uniqueStreams.toList(),
+      hlsManifestUrl: hlsManifestUrl,
+    );
   }
 
   /// Gets the HTTP Live Stream (HLS) manifest URL
@@ -168,27 +234,128 @@ class StreamClient {
   /// Gets the actual stream which is identified by the specified metadata.
   /// Usually this downloads the bytes of the stream.
   /// For HLS streams all the fragments are concatenated into a single stream.
-  Stream<List<int>> get(StreamInfo streamInfo) =>
-      _httpClient.getStream(streamInfo, streamClient: this);
+  /// For SABR streams this opens a [SabrStream] and emits its container bytes.
+  Stream<List<int>> get(StreamInfo streamInfo) {
+    if (streamInfo is SabrStreamInfo) {
+      return openSabrStream(streamInfo).bytes();
+    }
+    return _httpClient.getStream(streamInfo, streamClient: this);
+  }
 
-  Stream<StreamInfo> _getStreams(VideoId videoId,
-      {required YoutubeApiClient ytClient,
-      bool requireWatchPage = true}) async* {
+  /// Opens a controllable [SabrStream] for [streamInfo], supporting time-based
+  /// seeking via [initialPlayerTimeMs], readahead pacing via [playbackPositionMs],
+  /// and deferred GVS PO token supply via [lateTokenSupplier].
+  SabrStream openSabrStream(
+    SabrStreamInfo streamInfo, {
+    int initialPlayerTimeMs = 0,
+    int Function()? playbackPositionMs,
+    Future<Uint8List?> Function()? lateTokenSupplier,
+  }) {
+    final bootstrap = streamInfo.sabrBootstrap;
+    var effectiveLateSupplier = lateTokenSupplier;
+    if (effectiveLateSupplier == null &&
+        bootstrap.poToken == null &&
+        _poTokenProvider != null) {
+      final clientForToken = _clientForId(bootstrap.clientNameId);
+      if (clientForToken != null &&
+          YoutubeClientPoPolicy.forClient(clientForToken).usesGvsPoToken) {
+        effectiveLateSupplier = () async {
+          final res = await _poTokenProvider.getPoToken(
+            client: clientForToken,
+            videoId: streamInfo.videoId,
+            visitorData: bootstrap.tokenVisitorData,
+          );
+          final tok = res?.streamingDataPoToken;
+          if (tok == null || tok.isEmpty) return null;
+          return _decodeBase64Url(tok);
+        };
+      }
+    }
+
+    return SabrStream(
+      httpClient: _httpClient,
+      bootstrap: bootstrap,
+      mediaType: streamInfo is SabrVideoStreamInfo
+          ? SabrMediaType.video
+          : SabrMediaType.audio,
+      initialPlayerTimeMs: initialPlayerTimeMs,
+      playbackPositionMs: playbackPositionMs,
+      lateTokenSupplier: effectiveLateSupplier,
+    );
+  }
+
+  Stream<StreamInfo> _getStreams(
+    VideoId videoId, {
+    required YoutubeApiClient ytClient,
+    bool requireWatchPage = true,
+    void Function(String? hlsManifestUrl)? onHlsManifest,
+  }) async* {
     // Use await for instead of yield* to catch exceptions
-    await for (final stream
-        in _getStream(videoId, ytClient, requireWatchPage: requireWatchPage)) {
+    await for (final stream in _getStream(
+      videoId,
+      ytClient,
+      requireWatchPage: requireWatchPage,
+      onHlsManifest: onHlsManifest,
+    )) {
       yield stream;
     }
   }
 
-  Stream<StreamInfo> _getStream(VideoId videoId, YoutubeApiClient ytClient,
-      {bool requireWatchPage = true}) async* {
+  Stream<StreamInfo> _getStream(
+    VideoId videoId,
+    YoutubeApiClient ytClient, {
+    bool requireWatchPage = true,
+    void Function(String? hlsManifestUrl)? onHlsManifest,
+  }) async* {
     WatchPage? watchPage;
     if (requireWatchPage) {
       watchPage = await WatchPage.get(_httpClient, videoId.value);
     }
-    final playerResponse = await _controller
-        .getPlayerResponse(videoId, ytClient, watchPage: watchPage);
+
+    final policy = YoutubeClientPoPolicy.forClient(ytClient);
+    PoTokenResult? poTokenResult;
+    Future<PoTokenResult?>? poTokenFuture;
+
+    if (_poTokenProvider != null &&
+        (policy.requiresPlayerPoToken || policy.usesGvsPoToken)) {
+      if (policy.requiresPlayerPoToken) {
+        try {
+          poTokenResult = await _poTokenProvider.getPoToken(
+            client: ytClient,
+            videoId: videoId,
+            watchPage: watchPage,
+          );
+        } catch (e, s) {
+          _logger.warning('PO token provider failed for /player: $e', e, s);
+        }
+      } else {
+        poTokenFuture = _poTokenProvider
+            .getPoToken(
+              client: ytClient,
+              videoId: videoId,
+              watchPage: watchPage,
+            )
+            .then<PoTokenResult?>((res) {
+              poTokenResult = res;
+              return res;
+            })
+            .catchError((Object e, StackTrace s) {
+              _logger.warning('PO token provider failed: $e', e, s);
+              return null;
+            });
+      }
+    }
+
+    var playerResponse = await _controller.getPlayerResponse(
+      videoId,
+      ytClient,
+      watchPage: watchPage,
+      sessionPoToken: policy.requiresPlayerPoToken
+          ? poTokenResult?.sessionPoToken
+          : null,
+      visitorDataOverride: poTokenResult?.visitorData,
+      signatureTimestampOverride: poTokenResult?.signatureTimestamp,
+    );
 
     if (!playerResponse.previewVideoId.isNullOrWhiteSpace) {
       throw VideoRequiresPurchaseException.preview(
@@ -207,25 +374,380 @@ class StreamClient {
         reason: playerResponse.videoPlayabilityError ?? '',
       );
     }
-    yield* _parseStreamInfo(playerResponse.streams,
-        watchPage: watchPage, videoId: videoId);
+
+    final hasCipheredStreams = playerResponse.streams.any(
+      (s) => s.signatureParameter != null && s.signature != null,
+    );
+    final sabrNeedsNDecipher =
+        _jsChallengeSolver != null &&
+        playerResponse.hasSabrStreaming &&
+        (Uri.tryParse(playerResponse.serverAbrStreamingUrl ?? '')
+                ?.queryParameters
+                .containsKey('n') ??
+            false);
+    if (watchPage == null && (hasCipheredStreams || sabrNeedsNDecipher)) {
+      watchPage = await WatchPage.get(_httpClient, videoId.value);
+      if (_poTokenProvider != null &&
+          policy.requiresPlayerPoToken &&
+          poTokenResult == null) {
+        try {
+          poTokenResult = await _poTokenProvider.getPoToken(
+            client: ytClient,
+            videoId: videoId,
+            watchPage: watchPage,
+          );
+        } catch (e, s) {
+          _logger.warning('PO token retry failed: $e', e, s);
+        }
+      }
+      if (hasCipheredStreams) {
+        playerResponse = await _controller.getPlayerResponse(
+          videoId,
+          ytClient,
+          watchPage: watchPage,
+          sessionPoToken: policy.requiresPlayerPoToken
+              ? poTokenResult?.sessionPoToken
+              : null,
+          visitorDataOverride: poTokenResult?.visitorData,
+          signatureTimestampOverride: poTokenResult?.signatureTimestamp,
+        );
+        if (!playerResponse.isVideoPlayable) {
+          throw VideoUnplayableException.unplayable(
+            videoId,
+            reason: playerResponse.videoPlayabilityError ?? '',
+          );
+        }
+      }
+    }
+
+    final clientUa =
+        (ytClient.payload['context']?['client']?['userAgent']) as String?;
+    final probeHeaders = clientUa != null
+        ? <String, String>{'User-Agent': clientUa}
+        : const <String, String>{};
+    onHlsManifest?.call(playerResponse.hlsManifestUrl);
+
+    final hasDirectStreams =
+        playerResponse.streams.any((s) => s.url.isNotEmpty) ||
+        !playerResponse.dashManifestUrl.isNullOrWhiteSpace ||
+        !playerResponse.hlsManifestUrl.isNullOrWhiteSpace;
+
+    if (playerResponse.hasSabrStreaming) {
+      if (poTokenFuture != null &&
+          poTokenResult == null &&
+          (!policy.sabrAllowsLateToken || hasDirectStreams)) {
+        poTokenResult = await poTokenFuture;
+      }
+      yield* _parseSabrStreams(
+        videoId: videoId,
+        ytClient: ytClient,
+        policy: policy,
+        playerResponse: playerResponse,
+        watchPage: watchPage,
+        poTokenResult: poTokenResult,
+      );
+    }
+
+    if (hasDirectStreams && poTokenFuture != null && poTokenResult == null) {
+      poTokenResult = await poTokenFuture;
+    }
+    final gvsPoToken = policy.usesGvsPoToken
+        ? poTokenResult?.streamingDataPoToken
+        : null;
+
+    yield* _parseStreamInfo(
+      playerResponse.streams,
+      watchPage: watchPage,
+      videoId: videoId,
+      probeHeaders: probeHeaders,
+      gvsPoToken: gvsPoToken,
+    );
 
     if (!playerResponse.dashManifestUrl.isNullOrWhiteSpace) {
-      final dashManifest =
-          await _controller.getDashManifest(playerResponse.dashManifestUrl!);
-      yield* _parseStreamInfo(dashManifest.streams,
-          watchPage: watchPage, videoId: videoId);
+      final dashUrl = gvsPoToken != null && gvsPoToken.isNotEmpty
+          ? _appendGvsPoToManifestPath(
+              Uri.parse(playerResponse.dashManifestUrl!),
+              gvsPoToken,
+            ).toString()
+          : playerResponse.dashManifestUrl!;
+      final dashManifest = await _controller.getDashManifest(dashUrl);
+      yield* _parseStreamInfo(
+        dashManifest.streams,
+        watchPage: watchPage,
+        videoId: videoId,
+        probeHeaders: probeHeaders,
+        gvsPoToken: gvsPoToken,
+      );
     }
     if (!playerResponse.hlsManifestUrl.isNullOrWhiteSpace) {
-      final hlsManifest =
-          await _controller.getHlsManifest(playerResponse.hlsManifestUrl!);
-      yield* _parseStreamInfo(hlsManifest.streams,
-          watchPage: watchPage, videoId: videoId);
+      final hlsUrl = gvsPoToken != null && gvsPoToken.isNotEmpty
+          ? _appendGvsPoToManifestPath(
+              Uri.parse(playerResponse.hlsManifestUrl!),
+              gvsPoToken,
+            ).toString()
+          : playerResponse.hlsManifestUrl!;
+      final hlsManifest = await _controller.getHlsManifest(hlsUrl);
+      yield* _parseStreamInfo(
+        hlsManifest.streams,
+        watchPage: watchPage,
+        videoId: videoId,
+        probeHeaders: probeHeaders,
+        gvsPoToken: gvsPoToken,
+      );
     }
   }
 
-  Stream<StreamInfo> _parseStreamInfo(Iterable<StreamInfoProvider> streams,
-      {WatchPage? watchPage, VideoId? videoId}) async* {
+  Stream<StreamInfo> _parseSabrStreams({
+    required VideoId videoId,
+    required YoutubeApiClient ytClient,
+    required YoutubeClientPoPolicy policy,
+    required PlayerResponse playerResponse,
+    WatchPage? watchPage,
+    PoTokenResult? poTokenResult,
+  }) async* {
+    final rawSabrUrl = playerResponse.serverAbrStreamingUrl;
+    final rawUstreamer = playerResponse.videoPlaybackUstreamerConfig;
+    if (rawSabrUrl == null || rawSabrUrl.isEmpty || rawUstreamer == null) {
+      return;
+    }
+
+    var sabrUri = Uri.parse(rawSabrUrl);
+    if (_jsChallengeSolver != null &&
+        watchPage?.sourceUrl != null &&
+        sabrUri.queryParameters.containsKey('n')) {
+      final nParam = sabrUri.queryParameters['n']!;
+      try {
+        final solvedN = await _jsChallengeSolver.solve(
+          watchPage!.sourceUrl!,
+          JSChallengeType.n,
+          nParam,
+        );
+        sabrUri = sabrUri.setQueryParam('n', solvedN);
+      } catch (e) {
+        _logger.warning('Could not decipher SABR n parameter: $e');
+      }
+    }
+
+    final Uint8List ustreamerBytes;
+    try {
+      ustreamerBytes = _decodeBase64Url(rawUstreamer);
+    } catch (e) {
+      _logger.warning('Invalid videoPlaybackUstreamerConfig: $e');
+      return;
+    }
+
+    final discardVideo = playerResponse.adaptiveStreams
+        .where(
+          (s) =>
+              !s.audioOnly &&
+              (s.videoHeight ?? 0) > 0 &&
+              (s.lastModified ?? 0) > 0,
+        )
+        .sorted(
+          (a, b) => (a.videoHeight ?? 0) != (b.videoHeight ?? 0)
+              ? (a.videoHeight ?? 0).compareTo(b.videoHeight ?? 0)
+              : (a.bitrate ?? 0).compareTo(b.bitrate ?? 0),
+        )
+        .firstOrNull;
+    if (discardVideo == null) {
+      return;
+    }
+
+    final discardAudio = playerResponse.adaptiveStreams
+        .where(
+          (s) =>
+              s.videoCodec.isNullOrWhiteSpace &&
+              !s.audioCodec.isNullOrWhiteSpace &&
+              (s.lastModified ?? 0) > 0,
+        )
+        .sorted((a, b) => (a.bitrate ?? 0).compareTo(b.bitrate ?? 0))
+        .firstOrNull;
+    final discardAudioFormatId = discardAudio != null
+        ? SabrFormatId(
+            discardAudio.tag,
+            lastModified: discardAudio.lastModified ?? 0,
+            xtags: discardAudio.xtags,
+          )
+        : null;
+
+    final clientMap =
+        (ytClient.payload['context'] as Map<String, dynamic>)['client']
+            as Map<String, dynamic>;
+    final clientName = clientMap['clientName'] as String;
+    final ytCfg = watchPage?.ytCfg;
+    final liveWebVersion = clientName == 'WEB'
+        ? ((ytCfg?['INNERTUBE_CLIENT_VERSION'] as String?) ??
+              (ytCfg?['INNERTUBE_CONTEXT_CLIENT_VERSION'] as String?))
+        : null;
+    final clientVersion = (liveWebVersion != null && liveWebVersion.isNotEmpty)
+        ? liveWebVersion
+        : (clientMap['clientVersion'] as String? ?? '');
+    final clientNameId = YoutubeApiClient.clientIdForClientName(clientName);
+    if (clientNameId == null) return;
+    final clientUa = clientMap['userAgent'] as String?;
+
+    final rawPoToken = policy.usesGvsPoToken
+        ? poTokenResult?.streamingDataPoToken
+        : null;
+    Uint8List? poTokenBytes;
+    if (rawPoToken != null && rawPoToken.isNotEmpty) {
+      try {
+        poTokenBytes = _decodeBase64Url(rawPoToken);
+      } catch (e) {
+        _logger.warning('Invalid GVS PO token bytes: $e');
+      }
+    }
+
+    final discardFormatId = SabrFormatId(
+      discardVideo.tag,
+      lastModified: discardVideo.lastModified ?? 0,
+      xtags: discardVideo.xtags,
+    );
+    final discardHeight = discardVideo.videoHeight ?? 144;
+    final fallbackDurationMs = playerResponse.videoDuration.inMilliseconds;
+    final sabrUrlStr = sabrUri.toString();
+
+    for (final stream in playerResponse.adaptiveStreams) {
+      final lmt = stream.lastModified;
+      if (stream.tag <= 0 || lmt == null || lmt <= 0) continue;
+      final durationMs =
+          (stream.approxDurationMs != null && stream.approxDurationMs! > 0)
+          ? stream.approxDurationMs!
+          : fallbackDurationMs;
+      if (durationMs <= 0) continue;
+
+      final bitrateVal = stream.bitrate;
+      if (bitrateVal == null || bitrateVal <= 0) continue;
+      final contentLen =
+          stream.contentLength ?? ((bitrateVal * durationMs) ~/ 8000);
+      if (contentLen <= 0) continue;
+
+      final initRange = stream.initRange != null
+          ? SabrByteRange(stream.initRange!.start, stream.initRange!.end)
+          : null;
+      final indexRange = stream.indexRange != null
+          ? SabrByteRange(stream.indexRange!.start, stream.indexRange!.end)
+          : null;
+
+      final container = StreamContainer.parse(stream.container!);
+      final fileSize = FileSize(contentLen);
+      final bitrate = Bitrate(bitrateVal);
+      final duration = Duration(milliseconds: durationMs);
+      final formatId = SabrFormatId(
+        stream.tag,
+        lastModified: lmt,
+        xtags: stream.xtags,
+      );
+
+      final videoCodec = stream.videoCodec;
+      final audioCodec = stream.audioCodec;
+
+      if (!videoCodec.isNullOrWhiteSpace) {
+        if (discardAudioFormatId == null) continue;
+        final framerate = Framerate(stream.framerate ?? 24);
+        final videoQuality = VideoQualityUtil.fromLabel(stream.qualityLabel);
+        final w = stream.videoWidth;
+        final h = stream.videoHeight;
+        final res = (w != null && h != null)
+            ? VideoResolution(w, h)
+            : videoQuality.toVideoResolution();
+
+        final bootstrap = SabrBootstrap(
+          videoId: videoId.value,
+          serverAbrStreamingUrl: sabrUrlStr,
+          videoPlaybackUstreamerConfig: ustreamerBytes,
+          clientNameId: clientNameId,
+          clientVersion: clientVersion,
+          audioFormat: discardAudioFormatId,
+          discardVideoFormat: discardFormatId,
+          discardVideoHeight: discardHeight,
+          selectedVideoFormat: formatId,
+          selectedVideoWidth: w,
+          selectedVideoHeight: h,
+          selectedVideoContentLengthBytes: stream.contentLength,
+          selectedVideoMimeType: stream.codec.mimeType,
+          selectedVideoBitrate: bitrateVal,
+          durationMs: durationMs,
+          contentLengthBytes: stream.contentLength,
+          mimeType: stream.codec.mimeType,
+          poToken: poTokenBytes,
+          requestUserAgent: clientUa,
+          requestOrigin: policy.sabrOrigin,
+          tokenVisitorData: poTokenResult?.visitorData,
+          initRange: initRange,
+          indexRange: indexRange,
+        );
+
+        yield SabrVideoStreamInfo(
+          videoId,
+          stream.tag,
+          sabrUri,
+          container,
+          fileSize,
+          bitrate,
+          videoCodec!,
+          videoQuality.qualityString,
+          videoQuality,
+          res,
+          framerate,
+          const [],
+          stream.codec,
+          bootstrap,
+          duration,
+          initRange: initRange,
+          indexRange: indexRange,
+        );
+      } else if (!audioCodec.isNullOrWhiteSpace) {
+        final bootstrap = SabrBootstrap(
+          videoId: videoId.value,
+          serverAbrStreamingUrl: sabrUrlStr,
+          videoPlaybackUstreamerConfig: ustreamerBytes,
+          clientNameId: clientNameId,
+          clientVersion: clientVersion,
+          audioFormat: formatId,
+          discardVideoFormat: discardFormatId,
+          discardVideoHeight: discardHeight,
+          durationMs: durationMs,
+          contentLengthBytes: stream.contentLength,
+          mimeType: stream.codec.mimeType,
+          audioTrackId: stream.audioTrack?.id,
+          isDrc: stream.isDrc,
+          poToken: poTokenBytes,
+          requestUserAgent: clientUa,
+          requestOrigin: policy.sabrOrigin,
+          tokenVisitorData: poTokenResult?.visitorData,
+          initRange: initRange,
+          indexRange: indexRange,
+        );
+
+        yield SabrAudioStreamInfo(
+          videoId,
+          stream.tag,
+          sabrUri,
+          container,
+          fileSize,
+          bitrate,
+          audioCodec!,
+          stream.qualityLabel ?? '',
+          const [],
+          stream.codec,
+          stream.audioTrack,
+          bootstrap,
+          duration,
+          initRange: initRange,
+          indexRange: indexRange,
+        );
+      }
+    }
+  }
+
+  Stream<StreamInfo> _parseStreamInfo(
+    Iterable<StreamInfoProvider> streams, {
+    WatchPage? watchPage,
+    VideoId? videoId,
+    Map<String, String> probeHeaders = const {},
+    String? gvsPoToken,
+  }) async* {
     // First pass: collect all unique challenges
     final nChallenges = <String>{};
     final sigChallenges = <String>{};
@@ -261,11 +783,36 @@ class StreamClient {
       }
 
       try {
-        solvedChallenges
-            .addAll(await solver.solveBulk(watchPage.sourceUrl!, requests));
+        solvedChallenges.addAll(
+          await solver.solveBulk(watchPage.sourceUrl!, requests),
+        );
       } catch (e) {
         _logger.warning('Could not bulk solve challenges: $e');
         // Fall back to individual solving if bulk fails
+      }
+    }
+
+    CipherManifest? cipherManifest;
+    final sourceUrl = watchPage?.sourceUrl;
+    if (solver == null &&
+        sourceUrl != null &&
+        streams.any(
+          (s) => s.signatureParameter != null && s.signature != null,
+        )) {
+      cipherManifest = _cipherManifestCache[sourceUrl];
+      if (cipherManifest == null) {
+        try {
+          final source = await PlayerSource.get(_httpClient, sourceUrl);
+          cipherManifest = CipherManifest.decode(source.root);
+          if (cipherManifest != null) {
+            if (_cipherManifestCache.length >= 4) {
+              _cipherManifestCache.clear();
+            }
+            _cipherManifestCache[sourceUrl] = cipherManifest;
+          }
+        } catch (e) {
+          _logger.warning('Could not decode fallback cipher manifest: $e');
+        }
       }
     }
 
@@ -278,6 +825,23 @@ class StreamClient {
       } catch (e) {
         continue;
       }
+      // YouTube occasionally returns blank / relative URLs; HEAD-ing those
+      // throws ArgumentError("No host specified in URI") and aborts the client.
+      if (!_isAbsoluteHttpUrl(url)) {
+        _logger.warning(
+          'Skipping stream itag $itag with non-absolute URL: "${stream.url}"',
+        );
+        continue;
+      }
+
+      if (solver == null &&
+          cipherManifest != null &&
+          stream.signatureParameter != null &&
+          stream.signature != null) {
+        final sigParam = stream.signatureParameter!;
+        final deciphered = cipherManifest.decipher(stream.signature!);
+        url = url.setQueryParam(sigParam, deciphered);
+      }
 
       if (solver != null && watchPage != null) {
         if (url.queryParameters.containsKey('n')) {
@@ -286,15 +850,20 @@ class StreamClient {
           if (decoded != null) {
             url = url.setQueryParam('n', decoded);
             _logger.fine(
-                'Decoded n-sig for stream itag $itag. $nParam -> $decoded}');
+              'Decoded n-sig for stream itag $itag. $nParam -> $decoded}',
+            );
           } else {
             // Fallback to individual solving if bulk solving didn't provide result
             try {
               final individualDecoded = await solver.solve(
-                  watchPage.sourceUrl!, JSChallengeType.n, nParam);
+                watchPage.sourceUrl!,
+                JSChallengeType.n,
+                nParam,
+              );
               url = url.setQueryParam('n', individualDecoded);
               _logger.fine(
-                  'Decoded n-sig for stream itag $itag (individual). $nParam -> $individualDecoded}');
+                'Decoded n-sig for stream itag $itag (individual). $nParam -> $individualDecoded}',
+              );
             } catch (e) {
               _logger.warning('Could not decipher n-sig using JS solver: $e');
             }
@@ -307,25 +876,44 @@ class StreamClient {
           if (decoded != null) {
             url = url.setQueryParam(sigParam, decoded);
             _logger.fine(
-                'Decoded signature for stream itag $itag. $sigParam -> $decoded}');
+              'Decoded signature for stream itag $itag. $sigParam -> $decoded}',
+            );
           } else {
             // Fallback to individual solving if bulk solving didn't provide result
             try {
               final individualDecoded = await solver.solve(
-                  watchPage.sourceUrl!, JSChallengeType.sig, sig);
+                watchPage.sourceUrl!,
+                JSChallengeType.sig,
+                sig,
+              );
               url = url.setQueryParam(sigParam, individualDecoded);
               _logger.fine(
-                  'Decoded signature for stream itag $itag (individual). $sigParam -> $individualDecoded}');
+                'Decoded signature for stream itag $itag (individual). $sigParam -> $individualDecoded}',
+              );
             } catch (e) {
-              _logger
-                  .warning('Could not decipher signature using JS solver: $e');
+              _logger.warning(
+                'Could not decipher signature using JS solver: $e',
+              );
             }
           }
         }
       }
 
-      final contentLength = stream.contentLength ??
-          (await _httpClient.getContentLength(url, validate: false)) ??
+      if (gvsPoToken != null && gvsPoToken.isNotEmpty) {
+        if (stream.source == StreamSource.hls) {
+          url = _appendGvsPoToManifestPath(url, gvsPoToken);
+        } else {
+          url = url.setQueryParam('pot', gvsPoToken);
+        }
+      }
+
+      final contentLength =
+          stream.contentLength ??
+          (await _httpClient.getContentLength(
+            url,
+            headers: probeHeaders,
+            validate: false,
+          )) ??
           0;
 
       if (contentLength <= 0) {
@@ -455,20 +1043,81 @@ class StreamClient {
         // Audio-only
       } else if (!audioCodec.isNullOrWhiteSpace) {
         yield AudioOnlyStreamInfo(
-            videoId ?? watchPage!.videoId,
-            itag,
-            url,
-            container,
-            fileSize,
-            bitrate,
-            audioCodec!,
-            stream.qualityLabel!,
-            stream.fragments ?? const [],
-            stream.codec,
-            stream.audioTrack);
+          videoId ?? watchPage!.videoId,
+          itag,
+          url,
+          container,
+          fileSize,
+          bitrate,
+          audioCodec!,
+          stream.qualityLabel!,
+          stream.fragments ?? const [],
+          stream.codec,
+          stream.audioTrack,
+        );
       } else {
         throw YoutubeExplodeException('Could not extract stream codec');
       }
     }
   }
+
+  Future<void> _assertStreamReachable(
+    VideoId videoId,
+    StreamInfo stream,
+    Map<String, String> probeHeaders,
+  ) async {
+    final response = await _httpClient.head(stream.url, headers: probeHeaders);
+    if (response.statusCode != 403) return;
+
+    // googlevideo rejects HEAD on ANDROID_VR / IOS streams with 403 while
+    // serving byte-range GET requests normally.
+    final rangeProbe = await _httpClient.get(
+      stream.url,
+      headers: {...probeHeaders, 'Range': 'bytes=0-0'},
+    );
+    if (rangeProbe.statusCode == 200 || rangeProbe.statusCode == 206) {
+      return;
+    }
+
+    throw FatalFailureException(
+      'Video $videoId returned 403 (stream: ${stream.tag})',
+      403,
+    );
+  }
+
+  /// Absolute http(s) URL with a non-empty host — safe for [HttpClient] HEAD/GET.
+  static bool _isAbsoluteHttpUrl(Uri url) =>
+      (url.scheme == 'http' || url.scheme == 'https') && url.host.isNotEmpty;
+
+  static bool _hasPlayableUrl(StreamInfo stream) =>
+      stream is SabrStreamInfo || _isAbsoluteHttpUrl(stream.url);
+
+  static Uri _appendGvsPoToManifestPath(Uri url, String token) {
+    final segments = List<String>.from(url.pathSegments);
+    final potIndex = segments.indexOf('pot');
+    if (potIndex != -1 && potIndex + 1 < segments.length) {
+      segments[potIndex + 1] = token;
+    } else {
+      segments.addAll(['pot', token]);
+    }
+    return url.replace(pathSegments: segments);
+  }
+
+  static Uint8List _decodeBase64Url(String value) {
+    final normalized = value.replaceAll('-', '+').replaceAll('_', '/');
+    final padded = normalized.padRight(
+      normalized.length + (4 - normalized.length % 4) % 4,
+      '=',
+    );
+    return Uint8List.fromList(base64Decode(padded));
+  }
+
+  static YoutubeApiClient? _clientForId(int clientId) => switch (clientId) {
+    1 => YoutubeApiClient.web,
+    2 => YoutubeApiClient.mweb,
+    67 => YoutubeApiClient.webRemix,
+    75 => YoutubeApiClient.tvHtml5Simply,
+    101 => YoutubeApiClient.visionosSabr,
+    _ => null,
+  };
 }

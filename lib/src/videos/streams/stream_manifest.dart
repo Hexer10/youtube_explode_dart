@@ -9,8 +9,13 @@ class StreamManifest {
   /// Available streams.
   final UnmodifiableListView<StreamInfo> streams;
 
+  /// HLS master playlist URL (m3u8) from the client that produced this
+  /// manifest, when present (e.g. visionos). Useful as a single-URL
+  /// audio+video fallback when no muxed streams are available.
+  final String? hlsManifestUrl;
+
   /// Initializes an instance of [StreamManifest]
-  StreamManifest(Iterable<StreamInfo> streams)
+  StreamManifest(Iterable<StreamInfo> streams, {this.hlsManifestUrl})
       : streams = UnmodifiableListView(streams);
 
   /// Gets streams that contain audio
@@ -41,6 +46,18 @@ class StreamManifest {
   /// Note that the content is not directly downloadable but returns a file with a list of the video fragments urls (this library can handle and download them).
   late final UnmodifiableListView<HlsStreamInfo> hls =
       UnmodifiableListView(streams.whereType<HlsStreamInfo>());
+
+  /// Gets all SABR (Server-Adaptive Bitrate) streams in this manifest.
+  late final UnmodifiableListView<SabrStreamInfo> sabr =
+      UnmodifiableListView(streams.whereType<SabrStreamInfo>());
+
+  /// Gets SABR audio-only streams in this manifest.
+  late final UnmodifiableListView<SabrAudioStreamInfo> sabrAudio =
+      UnmodifiableListView(streams.whereType<SabrAudioStreamInfo>());
+
+  /// Gets SABR video-only streams in this manifest.
+  late final UnmodifiableListView<SabrVideoStreamInfo> sabrVideo =
+      UnmodifiableListView(streams.whereType<SabrVideoStreamInfo>());
 
   @override
   String toString() => streams.describe();

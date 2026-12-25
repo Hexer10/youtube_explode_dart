@@ -1,33 +1,47 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:meta/meta.dart';
 
 import '../js_challenge.dart';
 import 'ejs_modules.g.dart' as ejs;
+
 import 'package:http/http.dart' as http;
 
 String? _libCache;
 String? _coreCache;
 
 abstract class EJSBuilder {
-  static String _buildScript(String lib, String core) {
+  @visibleForTesting
+  static String buildScript(String lib, String core) {
     return '''
     $lib
-    Object.assign(globalThis, lib);
+    var __ytEjsLib = (lib && lib.lib) ? lib.lib : lib;
+    Object.assign(globalThis, __ytEjsLib);
+    var require = (function(prev) {
+      return function(name) {
+        if (__ytEjsLib && Object.prototype.hasOwnProperty.call(__ytEjsLib, name)) {
+          return __ytEjsLib[name];
+        }
+        if (typeof prev === 'function') return prev.apply(this, arguments);
+        throw new Error('Dynamic require of "' + name + '" is not supported');
+      };
+    })(typeof require === 'function' ? require : undefined);
     $core
-    
+    if (typeof jsc !== 'function' && jsc && typeof jsc.default === 'function') {
+      jsc = jsc.default;
+    }
     ''';
   }
 
   static String buildJSCall(
-      String playerScript, Map<JSChallengeType, List<String>> requests,
-      {bool isPreprocessed = false}) {
+    String playerScript,
+    Map<JSChallengeType, List<String>> requests, {
+    bool isPreprocessed = false,
+  }) {
     final encodedRequests = [
       for (final entry in requests.entries)
-        {
-          'type': entry.key.name,
-          'challenges': entry.value,
-        }
+        {'type': entry.key.name, 'challenges': entry.value},
     ];
     late Map<String, dynamic> input;
     if (isPreprocessed) {
@@ -50,7 +64,7 @@ abstract class EJSBuilder {
 
   static Future<String> getJSModules() async {
     if (_libCache != null && _coreCache != null) {
-      return _buildScript(_libCache!, _coreCache!);
+      return buildScript(_libCache!, _coreCache!);
     }
 
     final lib = ejs.modules['lib']!;
@@ -71,6 +85,6 @@ abstract class EJSBuilder {
     _libCache = libReq.body;
     _coreCache = coreReq.body;
 
-    return _buildScript(_libCache!, _coreCache!);
+    return buildScript(_libCache!, _coreCache!);
   }
 }

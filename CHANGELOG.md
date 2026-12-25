@@ -1,3 +1,35 @@
+## 3.3.1
+- Update EJS challenge solver modules (`ejs_modules.g.dart`) from `0.8.0` to `0.9.0`.
+- Unify desktop browser `User-Agent` via `YoutubeApiClient.defaultBrowserUserAgent` across `YoutubeApiClient.webRemix`/`web`, `YoutubeHttpClient.defaultHeaders`, `WatchPage.get`, `BotGuardPoTokenProvider`, `ChromiumCdpJsRunner` (`--user-agent`), and `WebViewJsRunner` (`setUserAgent`).
+- Add lightweight BotGuard session reminting via `/youtubei/v1/att/get` (`eacrToken` + `interpreterHash`) on `forceRefresh` / TTL expiry with automatic fallback to `/watch` scraping.
+- Use live `INNERTUBE_CLIENT_VERSION` from `WatchPage.ytCfg` for `YoutubeApiClient.web` `/player` and SABR bootstrap requests while preserving `WEB_REMIX`'s `1.x` version.
+- Attach ready late PO tokens immediately on the next `SabrStream` round without waiting for the 80-second media limit or `StreamProtectionStatus`.
+- Decode SABR `MediaHeader` field `17` (`dataOffset`) for resumed partial segments, validating wire lengths against `contentLength - dataOffset` and emitting `SabrChunk.startRange` at `startRange + dataOffset`.
+
+## 3.3.0
+- Add pure-Dart SABR/UMP streaming transport (`SabrStream`, `SabrAudioStreamInfo`, `SabrVideoStreamInfo`, `StreamClient.openSabrStream`), falling back cleanly to SABR streams when direct stream URLs return HTTP 403.
+- Add `BasePoTokenProvider` and `BotGuardPoTokenProvider` along with shared `BaseWebJsRunner` (`ChromiumCdpJsRunner` for desktop and companion package `youtube_explode_webview` for Flutter WebView), `RunnerEJSSolver`, and `YoutubeClientPoPolicy`.
+- Add `YoutubeApiClient.visionosSabr`, `YoutubeApiClient.webRemix`, `YoutubeApiClient.web`, and `YoutubeApiClient.tvHtml5Simply`.
+- Fix SABR buffer aliasing on split UMP frames, `SabrVideoStreamInfo` discard audio format encoding, `SabrStream` cancel/pause backpressure and `SabrFailureKind.network` reporting, `BaseWebJsRunner.ensureContext` race-free initialization, `ChromiumCdpJsRunner` stdio drain/cleanup, `ytcfg` field limits, and direct-stream 403 refresh filtering.
+
+## 3.2.1
+- Bootstrap anonymous `visitorData` via `/youtubei/v1/visitor_id` (with `sw.js_data` fallback) for `VISIONOS`, `ANDROID_VR`, and `IOS`, update `YoutubeApiClient.androidVr` to `1.65.10` and `YoutubeApiClient.tv` to `7.20261118.10.00`, fix brace-balanced `WatchPage.ytCfg` parsing, and fall back to a `GET` `Range: bytes=0-0` probe when `HEAD` returns `403`.
+- Add native Quest 3 `userAgent` to `YoutubeApiClient.androidVr`, update `YoutubeApiClient.androidMusic` (`8.05.50`), add `YoutubeApiClient.userAgentForClientName`, and add `contentCheckOk` / `racyCheckOk` flags to `visionos`, `androidVr`, `ios`, `androidMusic`, and `VideoController.getPlayerResponse`.
+- Compare `YoutubeHttpClient` default headers case-insensitively so custom Title-Case `User-Agent` / `Cookie` headers are never overwritten by Chrome 96 defaults, forward client `User-Agent` to `HEAD` probes and `_getStream` CDN requests, and omit `Origin` on native clients.
+- Parse `Set-Cookie` headers in `WatchPage.get` via `headersSplitValues`, cap 403 `HEAD` probes and `VideoUnavailableException` retry costs, and stop `StreamClient.getManifest` at the first client returning valid streams.
+- Auto-fetch `WatchPage` (including multi-block `ytcfg.set` extraction for `STS`) and decipher `signatureCipher` via `CipherManifest` when `jsSolver` is omitted (e.g., `YoutubeApiClient.tv`).
+
+## 3.2.0
+- Require Dart SDK `>=3.14.0`.
+- Upgrade `xml` to `^7.0.0` (capped below 7.1 by flutter_svg / vector_graphics_compiler).
+- Upgrade codegen stack: freezed 4, json_serializable 6.15, build_runner 2.17, lints 6.
+- Disable freezed `map`/`when` generation (Dart 3.13 rejects `_`-prefixed named parameters).
+- `StreamContainer.copyWith` is no longer generated (freezed 4 + private ctor incompatibility).
+
+## 3.1.1
+- Default `getManifest` client to `androidVr` so adaptive (audio/video-only) URLs are not rejected with CDN 403.
+- Skip streams with empty or non-absolute URLs before HEAD probes (avoids `No host specified in URI`).
+
 ## 3.1.0
 - Code refactoring
 - Update EJS module to 0.8.0
